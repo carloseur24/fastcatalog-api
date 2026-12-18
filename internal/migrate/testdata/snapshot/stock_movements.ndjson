@@ -1,0 +1,1 @@
+{"$id":"mov-1","$path":"stock_movements/mov-1","id":"mov-1","tenantId":"default","sku":"TEST-1","delta":-2,"before":5,"after":3,"reason":"invoice","actor":"admin","at":"2026-10-26T15:00:00.000Z","status":"applied"}
