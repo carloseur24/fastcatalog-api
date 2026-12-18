@@ -5,7 +5,10 @@ the job queue and the Firestore → PostgreSQL migrator.
 
 - Design: `docs/architecture.md`
 - Plan and status: `docs/plan.md`
+- Wire contract: `docs/api-compatibility.md` and `docs/openapi.yaml`
 - Route map (old Astro handlers → `/v1`): `docs/API-MAP.md`
+- Decisions: `docs/adr/`
+- Go standards and quality gates: `docs/go-standards.md`
 - Deployment: `deploy/README.md`
 
 This repository is independent of the storefront. The storefront consumes it over
@@ -47,9 +50,17 @@ curl -s -c /tmp/jar -X POST localhost:8080/v1/auth/login \
 curl -s -b /tmp/jar localhost:8080/v1/auth/me
 curl -s -o /dev/null -w '%{http_code}\n' -b /tmp/jar -X POST localhost:8080/v1/auth/logout
 
-# tests (a scratch database is required; without it DB tests are skipped)
-make test TEST_DATABASE_URL='postgres://postgres@/fastcatalog_test?host=/tmp/opencode/pgsock&port=55432'
+# quality gates (format, vet, lint, race tests, vulnerability scan, coverage)
+make ci TEST_DATABASE_URL='postgres://postgres@/fastcatalog_test?host=/tmp/opencode/pgsock&port=55432'
+
+# individual gates
+make fmt-check vet lint test test-race vuln cover
 ```
+
+Database tests skip locally when `TEST_DATABASE_URL` is unset, but fail in CI
+(`CI=true`) when the variable is missing. The API contract is published in
+`docs/openapi.yaml`; `internal/httpapi/openapi_test.go` fails if the registered
+routes and the spec drift apart.
 
 `FC_DATABASE_URL` never goes in the repo. Copy `.env.example` to a local `.env`
 and export it, or pass `--dsn` to the migrate CLI.
@@ -66,8 +77,11 @@ and export it, or pass `--dsn` to the migrate CLI.
 - `/healthz` stays 200 when the database is down; `/readyz` returns 503.
 - Anonymous requests to protected routes get 401, the wrong role gets 403, and a
   spoofed `X-Tenant` header cannot change the tenant on a session.
-- Session tokens are stored hashed, expire, rotate, and die on logout.
-- Login is rate limited and rejects a foreign `Origin`.
+- Session tokens are stored hashed, expire on a fixed TTL and die on logout.
+- Login is rate limited behind a trusted-proxy-aware client IP and rejects a
+  foreign `Origin`; unsafe cookie requests pass a CSRF check.
+- Tenant reads and writes use the authenticated principal; a two-tenant test
+  proves a device token cannot touch another tenant.
 - A warm public catalog request issues zero database queries; a catalog write
   bumps `catalog_version` and invalidates the snapshot.
 - Concurrent invoices never share a folio; a replayed idempotency key does not
@@ -75,4 +89,5 @@ and export it, or pass `--dsn` to the migrate CLI.
 - Two offline devices can oversell; the second invoice is flagged, stock goes
   negative, and the ledger still balances.
 - A truncated Sheet read trips the circuit breaker and changes nothing.
-# fastcatalog-api
+- The OpenAPI document covers every registered route and validates.
+- Every application context keeps at least 70% statement coverage.
