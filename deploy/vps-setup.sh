@@ -744,6 +744,18 @@ else
   NGINX_CHANGED=1
 fi
 
+NGINX_CACHE_PARENT=/var/cache/nginx
+NGINX_CACHE_DIR=/var/cache/nginx/fastcatalog
+if [[ -d "$NGINX_CACHE_DIR" && -w "$NGINX_CACHE_DIR" ]]; then
+  ok "nginx cache directory exists"
+elif [[ "$CHECK_ONLY" -eq 1 ]]; then
+  missing "nginx cache directory ${NGINX_CACHE_DIR}"
+else
+  install -d -o www-data -g www-data -m 0755 "$NGINX_CACHE_PARENT"
+  install -d -o www-data -g www-data -m 0750 "$NGINX_CACHE_DIR"
+  updated "created nginx cache directory ${NGINX_CACHE_DIR}"
+fi
+
 if nginx -t >/dev/null 2>&1; then
   ok "nginx config test passes"
 elif [[ "$CHECK_ONLY" -eq 1 ]]; then
