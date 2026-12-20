@@ -1,0 +1,1440 @@
+openapi: 3.1.0
+info:
+  title: Fast Catalog API
+  version: "1.0.0"
+  description: |
+    Public contract for the fastcatalog-api `/v1` surface. The source of truth
+    is this file plus the typed DTOs it references; route coverage is enforced
+    by `internal/httpapi/openapi_test.go`.
+servers:
+  - url: http://127.0.0.1:8080
+    description: Local development
+tags:
+  - name: probes
+  - name: auth
+  - name: public
+  - name: products
+  - name: stock
+  - name: clients
+  - name: invoices
+  - name: folios
+  - name: settings
+  - name: audit
+  - name: jobs
+  - name: sync
+  - name: shortener
+paths:
+  /healthz:
+    get:
+      tags: [probes]
+      summary: Liveness probe
+      responses:
+        "200":
+          description: Process is alive
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+  /readyz:
+    get:
+      tags: [probes]
+      summary: Readiness probe
+      responses:
+        "200":
+          description: Database reachable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ready" }
+        "503":
+          description: Database unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ready" }
+  /metrics:
+    get:
+      tags: [probes]
+      summary: Prometheus metrics
+      responses:
+        "200":
+          description: Prometheus text exposition
+          content:
+            text/plain:
+              schema: { type: string }
+  /s/{slug}:
+    get:
+      tags: [shortener]
+      summary: Resolve and redirect short link
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "302":
+          description: Temporary redirect to original URL
+          headers:
+            Location:
+              schema: { type: string }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/auth/login:
+    post:
+      tags: [auth]
+      summary: Log in with email and password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LoginRequest" }
+      responses:
+        "200":
+          description: Authenticated principal; sets the `fc_session` cookie
+          headers:
+            Set-Cookie:
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Principal" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/auth/logout:
+    post:
+      tags: [auth]
+      summary: Destroy the current session
+      security: [{ cookieAuth: [] }]
+      responses:
+        "204": { description: Session destroyed }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/auth/me:
+    get:
+      tags: [auth]
+      summary: Current principal
+      security: [{ cookieAuth: [] }]
+      responses:
+        "200":
+          description: Current principal
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Principal" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /v1/admin/ping:
+    get:
+      tags: [auth]
+      summary: Admin connectivity probe
+      security: [{ cookieAuth: [] }]
+      responses:
+        "200":
+          description: Tenant and role
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminPing" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/auth/device/register:
+    post:
+      tags: [auth, sync]
+      summary: Register an offline device and lease a folio range
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                range_size: { type: integer, minimum: 1, maximum: 1000, default: 100 }
+      responses:
+        "201":
+          description: Device, token and leased range
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceRegistration" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/public/tenant:
+    get:
+      tags: [public]
+      summary: Storefront tenant settings
+      responses:
+        "200":
+          description: Free-form storefront settings
+          headers:
+            ETag: { schema: { type: string } }
+            Cache-Control: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "304": { description: Not modified }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/public/version:
+    get:
+      tags: [public]
+      summary: Catalog version
+      responses:
+        "200":
+          description: Current catalog version
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Version" }
+        "304": { description: Not modified }
+  /v1/public/categories:
+    get:
+      tags: [public]
+      summary: Storefront categories
+      responses:
+        "200":
+          description: Categories page
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, items]
+                properties:
+                  version: { type: integer, format: int64 }
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Category" }
+        "304": { description: Not modified }
+  /v1/public/catalog:
+    get:
+      tags: [public]
+      summary: Paginated storefront catalog
+      parameters:
+        - { name: category, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        "200":
+          description: Catalog page
+          headers:
+            ETag: { schema: { type: string } }
+            Cache-Control: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CatalogPage" }
+        "304": { description: Not modified }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/public/catalog/by-slug/{slug}:
+    get:
+      tags: [public]
+      summary: One storefront product by canonical slug
+      parameters:
+        - { $ref: "#/components/parameters/Slug" }
+      responses:
+        "200":
+          description: Product
+          headers:
+            ETag: { schema: { type: string } }
+            X-Canonical-Slug: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CatalogProduct" }
+        "304": { description: Not modified }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/public/catalog/by-alias/{alias}:
+    get:
+      tags: [public]
+      summary: One storefront product by a historical slug alias
+      parameters:
+        - { $ref: "#/components/parameters/Alias" }
+      responses:
+        "200":
+          description: Product
+          headers:
+            ETag: { schema: { type: string } }
+            X-Canonical-Slug: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CatalogProduct" }
+        "304": { description: Not modified }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/public/catalog/{sku}:
+    get:
+      tags: [public]
+      summary: One storefront product by SKU
+      parameters:
+        - { $ref: "#/components/parameters/SKU" }
+      responses:
+        "200":
+          description: Product
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CatalogProduct" }
+        "304": { description: Not modified }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/products:
+    get:
+      tags: [products]
+      summary: List products
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { name: status, in: query, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
+      responses:
+        "200":
+          description: Product page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Product" }
+                  next_cursor: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      tags: [products]
+      summary: Create a product
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProductCreate" }
+      responses:
+        "201":
+          description: Created product
+          headers:
+            Location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Product" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /v1/products/{id}:
+    get:
+      tags: [products]
+      summary: Get one product
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ID" }
+      responses:
+        "200":
+          description: Product
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Product" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [products]
+      summary: Partially update a product
+      description: Requires an admin session, or an application token with the `products:write` scope (the storefront migration mirror).
+      security: [{ cookieAuth: [] }, { apiToken: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProductPatch" }
+      responses:
+        "200":
+          description: Updated product representation
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Product" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/products/{id}/price:
+    post:
+      tags: [products]
+      summary: Change product prices
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PriceInput" }
+      responses:
+        "200":
+          description: USD price movement
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PriceChange" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/products/{id}/stock-adjust:
+    post:
+      tags: [stock]
+      summary: Record a manual stock movement
+      description: The path id is authoritative. A supplied `product_id` must match it.
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [delta]
+              properties:
+                product_id: { type: string, format: uuid }
+                sku: { type: string }
+                delta: { type: integer }
+                reason: { type: string }
+      responses:
+        "200":
+          description: Movement applied
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StockAdjustment" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/short-links:
+    post:
+      tags: [shortener]
+      summary: Create or retrieve a short link
+      description: Requires a viewer session (`products:read`) or an application token with the `short-links:write` scope.
+      security: [{ cookieAuth: [] }, { apiToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ShortLinkCreate" }
+      responses:
+        "201":
+          description: Created or reused short link
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShortenedLink" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/stock/movements:
+    get:
+      tags: [stock]
+      summary: List stock movements
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { name: sku, in: query, schema: { type: string } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
+      responses:
+        "200":
+          description: Movement page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Movement" }
+                  next_cursor: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /v1/clients:
+    get:
+      tags: [clients]
+      summary: List clients
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
+      responses:
+        "200":
+          description: Client page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Client" }
+                  next_cursor: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      tags: [clients]
+      summary: Create a client
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ClientInput" }
+      responses:
+        "201":
+          description: Created client
+          headers:
+            Location: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Client" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /v1/clients/{id}:
+    get:
+      tags: [clients]
+      summary: Get one client
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ID" }
+      responses:
+        "200":
+          description: Client
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Client" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [clients]
+      summary: Upsert a client by id
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ClientInput" }
+      responses:
+        "200":
+          description: Upserted client
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Client" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+    patch:
+      tags: [clients]
+      summary: Partially update a client
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ClientPatch" }
+      responses:
+        "200":
+          description: Updated client
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Client" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/invoices:
+    get:
+      tags: [invoices]
+      summary: List invoices
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { name: status, in: query, schema: { type: string } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
+      responses:
+        "200":
+          description: Invoice page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/InvoiceSummary" }
+                  next_cursor: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      tags: [invoices]
+      summary: Create an invoice
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { name: Idempotency-Key, in: header, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/InvoiceCreate" }
+      responses:
+        "201":
+          description: Created invoice
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /v1/invoices/{id}:
+    get:
+      tags: [invoices]
+      summary: Get one invoice
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ID" }
+      responses:
+        "200":
+          description: Invoice
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/invoices/{id}/void:
+    post:
+      tags: [invoices]
+      summary: Void an invoice
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ID" }
+      responses:
+        "200":
+          description: Voided invoice
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/folios/next:
+    get:
+      tags: [folios]
+      summary: Next unallocated pool folio
+      security: [{ cookieAuth: [] }]
+      responses:
+        "200":
+          description: Next folio
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [next_folio]
+                properties:
+                  next_folio: { type: integer }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /v1/folios/lease:
+    post:
+      tags: [folios]
+      summary: Lease a folio range to a device
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [device_id]
+              properties:
+                device_id: { type: string, format: uuid }
+                size: { type: integer, minimum: 1, maximum: 1000, default: 100 }
+      responses:
+        "201":
+          description: Leased range
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [start_folio, end_folio]
+                properties:
+                  start_folio: { type: integer }
+                  end_folio: { type: integer }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /v1/folios/return:
+    post:
+      tags: [folios]
+      summary: Return a device folio range
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [device_id]
+              properties:
+                device_id: { type: string, format: uuid }
+      responses:
+        "204": { description: Range returned }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/settings:
+    get:
+      tags: [settings]
+      summary: Read tenant settings
+      security: [{ cookieAuth: [] }]
+      responses:
+        "200":
+          description: Sections visible to the role
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sections]
+                properties:
+                  sections:
+                    type: object
+                    additionalProperties: true
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    patch:
+      tags: [settings]
+      summary: Upsert one settings section
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SettingInput" }
+      responses:
+        "200":
+          description: Stored section
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Setting" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [settings]
+      summary: Legacy alias for PATCH /v1/settings
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SettingInput" }
+      responses:
+        "200":
+          description: Stored section
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Setting" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/audit:
+    get:
+      tags: [audit]
+      summary: List audit rows
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { name: action, in: query, schema: { type: string } }
+        - { name: entity, in: query, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
+      responses:
+        "200":
+          description: Audit page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/AuditItem" }
+                  next_cursor: { type: string }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/jobs:
+    get:
+      tags: [jobs]
+      summary: List jobs
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { name: status, in: query, schema: { type: string } }
+        - { name: type, in: query, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
+      responses:
+        "200":
+          description: Job page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Job" }
+                  next_cursor: { type: string }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [jobs]
+      summary: Enqueue a registered job type
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type]
+              properties:
+                type:
+                  type: string
+                  enum: [sheet.import, stock.reconcile, folios.reclaim, cache.purge, images.optimize, google.health, listing.generate]
+                payload: { type: object, additionalProperties: true }
+      responses:
+        "201":
+          description: Queued job
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, type]
+                properties:
+                  id: { type: string, format: uuid }
+                  type: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/jobs/{id}:
+    get:
+      tags: [jobs]
+      summary: Get one job
+      security: [{ cookieAuth: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ID" }
+      responses:
+        "200":
+          description: Job
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/sync/status:
+    get:
+      tags: [sync]
+      summary: Last imports and stock drift
+      security: [{ cookieAuth: [] }]
+      responses:
+        "200":
+          description: Operational status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [runs, stock_drift]
+                properties:
+                  runs:
+                    type: array
+                    items: { $ref: "#/components/schemas/SyncRun" }
+                  stock_drift: { type: integer }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/sync/batch:
+    post:
+      tags: [sync]
+      summary: Apply a device outbox batch
+      security: [{ deviceBearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items: { $ref: "#/components/schemas/SyncItem" }
+      responses:
+        "200":
+          description: Per-item results
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items: { $ref: "#/components/schemas/SyncResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/sync/catalog-snapshot:
+    get:
+      tags: [sync]
+      summary: Full catalog snapshot for a device
+      security: [{ deviceBearer: [] }]
+      parameters:
+        - { name: If-None-Match, in: header, schema: { type: string } }
+      responses:
+        "200":
+          description: Snapshot
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SyncCatalog" }
+        "304": { description: Not modified }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /v1/sync/catalog:
+    get:
+      tags: [sync]
+      summary: Deprecated alias for /v1/sync/catalog-snapshot
+      deprecated: true
+      security: [{ deviceBearer: [] }]
+      responses:
+        "200":
+          description: Snapshot
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SyncCatalog" }
+        "304": { description: Not modified }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /v1/sync/heartbeat:
+    post:
+      tags: [sync]
+      summary: Device heartbeat
+      security: [{ deviceBearer: [] }]
+      responses:
+        "200":
+          description: Server time
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [server_time, device_id]
+                properties:
+                  server_time: { type: string, format: date-time }
+                  device_id: { type: string, format: uuid }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: fc_session
+    deviceBearer:
+      type: http
+      scheme: bearer
+    apiToken:
+      type: http
+      scheme: bearer
+      description: Tenant-bound application token with explicit scopes (server-to-server).
+  parameters:
+    ID:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    SKU:
+      name: sku
+      in: path
+      required: true
+      schema: { type: string }
+    Slug:
+      name: slug
+      in: path
+      required: true
+      schema:
+        type: string
+        maxLength: 80
+        pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+    Alias:
+      name: alias
+      in: path
+      required: true
+      schema: { type: string, maxLength: 80 }
+  responses:
+    BadRequest:
+      description: Validation failure
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Unauthorized:
+      description: Missing or invalid credentials
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Forbidden:
+      description: Authenticated but not allowed
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    NotFound:
+      description: Row not found
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Conflict:
+      description: Uniqueness or folio conflict
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    RateLimited:
+      description: Too many attempts
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Unavailable:
+      description: Optional dependency unavailable
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+  schemas:
+    Problem:
+      type: object
+      example: {type: about:blank, title: product not found, status: 404, code: not_found, instance: /v1/products/abc, request_id: 7b0f0f0e}
+      required: [type, title, status, code]
+      properties:
+        type: { type: string, const: about:blank }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        code: { type: string }
+        instance: { type: string }
+        request_id: { type: string }
+    Health:
+      type: object
+      example: {status: ok}
+      required: [status]
+      properties:
+        status: { type: string, enum: [ok, ready] }
+    Ready:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [ready, unavailable] }
+        reason: { type: string }
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string }
+    Principal:
+      type: object
+      example: {user_id: 00000000-0000-0000-0000-000000000001, tenant_id: 00000000-0000-0000-0000-000000000001, email: owner@example.com, role: owner}
+      required: [user_id, tenant_id, email, role]
+      properties:
+        user_id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        session_id: { type: string, format: uuid }
+        device_id: { type: string, format: uuid }
+        email: { type: string }
+        role: { type: string, enum: [owner, admin, cashier, viewer] }
+    AdminPing:
+      type: object
+      example: {tenant_id: 00000000-0000-0000-0000-000000000001, role: owner}
+      required: [tenant_id, role]
+      properties:
+        tenant_id: { type: string, format: uuid }
+        role: { type: string }
+    DeviceRegistration:
+      type: object
+      example: {device_id: 11111111-1111-1111-1111-111111111111, token: opaque-token, folio_start: 1, folio_end: 100}
+      required: [device_id, token, folio_start, folio_end]
+      properties:
+        device_id: { type: string, format: uuid }
+        token: { type: string }
+        folio_start: { type: integer }
+        folio_end: { type: integer }
+    Version:
+      type: object
+      example: {version: 42}
+      required: [version]
+      properties:
+        version: { type: integer, format: int64 }
+    Category:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        parent: { type: string }
+        sort_order: { type: integer }
+      additionalProperties: true
+    CatalogProduct:
+      type: object
+      example: {id: 22222222-2222-2222-2222-222222222222, sku: PS4-GOD-OF-WAR, name: God of War, quantity: 3, price_usd_minor: 1250, images: [drive-file-id]}
+      properties:
+        id: { type: string, format: uuid }
+        sku: { type: string }
+        name: { type: string }
+        slug: { type: string }
+        catalog_name: { type: string }
+        description: { type: string }
+        category: { type: string }
+        category_slug: { type: string }
+        subcategory: { type: string }
+        item_type: { type: string }
+        unit: { type: string }
+        quantity: { type: integer }
+        price_ves_minor: { type: integer, format: int64 }
+        price_bcv_minor: { type: integer, format: int64 }
+        price_usd_minor: { type: integer, format: int64 }
+        search_keywords:
+          type: array
+          items: { type: string }
+        condition: { type: object, additionalProperties: true }
+        facts: { type: object, additionalProperties: true }
+        listing: { type: object, additionalProperties: true }
+        image_adjustments:
+          type: object
+          description: Per-image crop/filter metadata keyed by Drive file id.
+          additionalProperties: { type: object, additionalProperties: true }
+        media:
+          type: array
+          items: { $ref: "#/components/schemas/CatalogMedia" }
+        availability: { type: string }
+        warranty_days: { type: integer }
+        entry_date: { type: string }
+        rating: { type: number, minimum: 0, maximum: 5 }
+        review_count: { type: integer }
+        images:
+          type: array
+          items: { type: string }
+        created_at: { type: string, format: date-time }
+      additionalProperties: true
+    CatalogPage:
+      type: object
+      required: [version, total, items, next_cursor]
+      properties:
+        version: { type: integer, format: int64 }
+        total: { type: integer }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/CatalogProduct" }
+        next_cursor: { type: string }
+    Product:
+      type: object
+      example: {id: 22222222-2222-2222-2222-222222222222, sku: PS4-GOD-OF-WAR, name: God of War, status: active, quantity: 3, price_usd_minor: 1250}
+      required: [id, sku, name, status, quantity]
+      properties:
+        id: { type: string, format: uuid }
+        sku: { type: string }
+        name: { type: string }
+        slug: { type: string }
+        description: { type: string }
+        category_id: { type: string, format: uuid }
+        category: { type: string }
+        category_slug: { type: string }
+        item_type: { type: string }
+        unit: { type: string }
+        status: { type: string, enum: [active, missing_from_source, retired, draft] }
+        quantity: { type: integer }
+        price_ves_minor: { type: integer, format: int64 }
+        price_bcv_minor: { type: integer, format: int64 }
+        price_usd_minor: { type: integer, format: int64 }
+        catalog_name: { type: string }
+        search_keywords:
+          type: array
+          items: { type: string }
+        condition: { type: object, additionalProperties: true }
+        facts: { type: object, additionalProperties: true }
+        listing: { type: object, additionalProperties: true }
+        availability: { type: string }
+        warranty_days: { type: integer }
+        entry_date: { type: string }
+        image_adjustments:
+          type: object
+          description: Per-image crop/filter metadata keyed by Drive file id.
+          additionalProperties: { type: object, additionalProperties: true }
+        updated_at: { type: string, format: date-time }
+      additionalProperties: true
+    CatalogMedia:
+      type: object
+      required: [type]
+      properties:
+        type: { type: string, enum: [image, video] }
+        driveFileId: { type: string }
+        url: { type: string }
+        posterUrl: { type: string }
+        alt: { type: string }
+    ProductCreate:
+      type: object
+      required: [sku, name]
+      properties:
+        sku: { type: string }
+        name: { type: string }
+        description: { type: string }
+        subcategory: { type: string }
+        slug: { type: string }
+        category_id: { type: string, format: uuid }
+        item_type: { type: string }
+        unit: { type: string }
+        quantity: { type: integer }
+        price_ves_minor: { type: integer, format: int64 }
+        price_bcv_minor: { type: integer, format: int64 }
+        price_usd_minor: { type: integer, format: int64 }
+    ProductPatch:
+      type: object
+      properties:
+        sku: { type: string }
+        name: { type: string }
+        description: { type: string }
+        slug: { type: string }
+        category_id: { type: string, format: uuid }
+        item_type: { type: string }
+        unit: { type: string }
+        status: { type: string, enum: [active, missing_from_source, retired, draft] }
+        catalog_name: { type: string }
+        search_keywords:
+          type: array
+          items: { type: string }
+        condition: { type: object, additionalProperties: true }
+        facts: { type: object, additionalProperties: true }
+        listing: { type: object, additionalProperties: true }
+        availability: { type: string, enum: [disponible, reservado, proximamente] }
+        warranty_days: { type: integer, minimum: 0 }
+        entry_date: { type: string }
+        image_adjustments:
+          type: object
+          description: Replaces the per-image crop/filter map; `{}` clears it. At most 20 entries; crop/filter values are clamped.
+          additionalProperties: { type: object, additionalProperties: true }
+    PriceInput:
+      type: object
+      properties:
+        price_ves_minor: { type: integer, format: int64 }
+        price_bcv_minor: { type: integer, format: int64 }
+        price_usd_minor: { type: integer, format: int64 }
+        source: { type: string }
+    PriceChange:
+      type: object
+      required: [before_usd_minor, after_usd_minor]
+      properties:
+        before_usd_minor: { type: integer, format: int64 }
+        after_usd_minor: { type: integer, format: int64 }
+    StockAdjustment:
+      type: object
+      required: [product_id, before, after]
+      properties:
+        product_id: { type: string, format: uuid }
+        before: { type: integer }
+        after: { type: integer }
+    Movement:
+      type: object
+      example: {id: 77777777-7777-7777-7777-777777777777, sku: PS4-GOD-OF-WAR, delta: 2, before: 1, after: 3, reason: manual_adjustment, status: applied}
+      properties:
+        id: { type: string, format: uuid }
+        sku: { type: string }
+        delta: { type: integer }
+        before: { type: integer }
+        after: { type: integer }
+        reason: { type: string }
+        status: { type: string }
+        actor: { type: string }
+        created_at: { type: string, format: date-time }
+    Client:
+      type: object
+      example: {id: 33333333-3333-3333-3333-333333333333, id_number: V-1, name: Cliente Uno, invoice_count: 0}
+      required: [id, name]
+      properties:
+        id: { type: string, format: uuid }
+        id_number: { type: string }
+        name: { type: string }
+        phone: { type: string }
+        address: { type: string }
+        email: { type: string }
+        invoice_count: { type: integer }
+        last_invoice_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+    ClientInput:
+      type: object
+      required: [name]
+      properties:
+        id_number: { type: string }
+        name: { type: string }
+        phone: { type: string }
+        address: { type: string }
+        email: { type: string }
+    ClientPatch:
+      type: object
+      properties:
+        id_number: { type: string }
+        name: { type: string }
+        phone: { type: string }
+        address: { type: string }
+        email: { type: string }
+    InvoiceSummary:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        folio: { type: integer, format: int64 }
+        status: { type: string }
+        stock_status: { type: string }
+        oversold: { type: boolean }
+        currency: { type: string }
+        total_minor: { type: integer, format: int64 }
+        issued_at: { type: string, format: date-time }
+    InvoiceCreate:
+      type: object
+      required: [items]
+      properties:
+        folio: { type: integer }
+        idempotency_key:
+          type: string
+          deprecated: true
+          description: Deprecated alias; the `Idempotency-Key` header wins.
+        client: { $ref: "#/components/schemas/ClientInput" }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { $ref: "#/components/schemas/LineInput" }
+        currency: { type: string, enum: [USD, VES], default: USD }
+        rate_snapshot: { type: number }
+        issued_at: { type: string, format: date-time }
+        receipt: { type: object, additionalProperties: true }
+    LineInput:
+      type: object
+      required: [sku, name, unit_price_minor, qty]
+      properties:
+        sku: { type: string }
+        name: { type: string }
+        unit_price_minor: { type: integer, format: int64, minimum: 0 }
+        qty: { type: integer, minimum: 1, maximum: 1000 }
+    Invoice:
+      type: object
+      example: {id: 44444444-4444-4444-4444-444444444444, folio: 1, status: issued, currency: USD, subtotal_minor: 2000, total_minor: 2000}
+      properties:
+        id: { type: string, format: uuid }
+        folio: { type: integer }
+        status: { type: string, enum: [issued, void] }
+        stock_status: { type: string }
+        oversold: { type: boolean }
+        currency: { type: string }
+        subtotal_minor: { type: integer, format: int64 }
+        total_minor: { type: integer, format: int64 }
+        rate_snapshot: { type: number }
+        issued_at: { type: string, format: date-time }
+        client_snapshot: { type: object, additionalProperties: true }
+        lines:
+          type: array
+          items: { type: object, additionalProperties: true }
+        idempotency_key: { type: string }
+        clock_skew_seconds: { type: integer }
+      additionalProperties: true
+    SettingInput:
+      type: object
+      required: [section, value]
+      properties:
+        section:
+          type: string
+          enum: [storefront, shipping, notifications, billing, security, integrations]
+        value: { type: object, additionalProperties: true }
+    Setting:
+      type: object
+      example: {section: storefront, value: {title: Tienda}}
+      required: [section, value]
+      properties:
+        section: { type: string }
+        value: { type: object, additionalProperties: true }
+    AuditItem:
+      type: object
+      example: {id: 55555555-5555-5555-5555-555555555555, action: invoice.create, entity: invoice, entity_id: 44444444-4444-4444-4444-444444444444}
+      properties:
+        id: { type: string, format: uuid }
+        actor_user_id: { type: [string, "null"], format: uuid }
+        actor_device_id: { type: [string, "null"], format: uuid }
+        action: { type: string }
+        entity: { type: string }
+        entity_id: { type: [string, "null"], format: uuid }
+        before: { type: object, additionalProperties: true }
+        after: { type: object, additionalProperties: true }
+        ip: { type: string }
+        created_at: { type: string, format: date-time }
+    Job:
+      type: object
+      example: {id: 66666666-6666-6666-6666-666666666666, tenant_id: 00000000-0000-0000-0000-000000000001, type: stock.reconcile, status: queued}
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        type: { type: string }
+        payload: { type: object, additionalProperties: true }
+        attempts: { type: integer }
+        max_attempts: { type: integer }
+        run_after: { type: string, format: date-time }
+        status: { type: string }
+        last_error: { type: string }
+        result: { type: object, additionalProperties: true }
+        created_at: { type: string, format: date-time }
+    SyncItem:
+      type: object
+      properties:
+        action: { type: string, enum: ["", invoice, void] }
+        invoice: { $ref: "#/components/schemas/InvoiceCreate" }
+        invoice_id: { type: string, format: uuid }
+    SyncResult:
+      type: object
+      example: {index: 0, idempotency_key: k-1, status: accepted, invoice_id: 44444444-4444-4444-4444-444444444444}
+      required: [index, status]
+      properties:
+        index: { type: integer }
+        idempotency_key: { type: string }
+        status: { type: string, enum: [accepted, duplicate, folio_conflict, rejected] }
+        invoice_id: { type: string, format: uuid }
+        error: { type: string }
+    SyncCatalog:
+      type: object
+      example: {version: 42, generated_at: "2026-11-07T10:00:00Z", products: []}
+      required: [version, generated_at, products]
+      properties:
+        version: { type: integer, format: int64 }
+        generated_at: { type: string, format: date-time }
+        products:
+          type: array
+          items: { $ref: "#/components/schemas/CatalogProduct" }
+    SyncRun:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string }
+        rows_seen: { type: integer }
+        rows_created: { type: integer }
+        rows_updated: { type: integer }
+        rows_missing: { type: integer }
+        rows_failed: { type: integer }
+        breaker_tripped: { type: boolean }
+        started_at: { type: string, format: date-time }
+        finished_at: { type: [string, "null"], format: date-time }
+    ShortLinkCreate:
+      type: object
+      required: [url]
+      properties:
+        url: { type: string }
+    ShortenedLink:
+      type: object
+      example: {slug: abcdef, short_url: "https://example.com/s/abcdef", original_url: "https://example.com/product/item-1"}
+      required: [slug, short_url, original_url]
+      properties:
+        slug: { type: string }
+        short_url: { type: string }
+        original_url: { type: string }

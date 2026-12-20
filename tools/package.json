@@ -1,0 +1,12 @@
+{
+  "name": "fastcatalog-api-tools",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "snapshot": "tsx --env-file=.env firestore-snapshot.ts"
+  },
+  "devDependencies": {
+    "firebase-admin": "^13.10.0",
+    "tsx": "^4.19.6"
+  }
+}

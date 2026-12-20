@@ -1,0 +1,65 @@
+version: "2"
+
+run:
+  timeout: 5m
+  relative-path-mode: gomod
+  tests: true
+
+linters:
+  # Start from an explicit curated set instead of every linter. New linters are
+  # added deliberately, never by flipping `default: all`.
+  default: none
+  enable:
+    - govet
+    - errcheck
+    - staticcheck
+    - ineffassign
+    - unused
+    - bodyclose
+    - noctx
+    - rowserrcheck
+    - sqlclosecheck
+    - errorlint
+    - exhaustive
+    - gocritic
+    - gosec
+    - misspell
+    - nilerr
+    - unparam
+    - unconvert
+    - wastedassign
+    - copyloopvar
+    - durationcheck
+    - makezero
+    - nilnesserr
+    - predeclared
+    - usestdlibvars
+    - perfsprint
+  exclusions:
+    generated: strict
+    # No blanket exclusions and no whole-linter disables. A temporary waiver
+    # must be a narrow rule below, with a reason, an owner and an expiry date.
+    rules: []
+  settings:
+    misspell:
+      # Spanish domain vocabulary used by the sheet importer and fixtures.
+      # These are not spelling errors; keep the dictionary project-specific
+      # instead of sprinkling nolint comments through production code.
+      ignore-rules:
+        - producto
+        - inventario
+        - controles
+        - monitores
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/carloseur24/fastcatalog-api
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

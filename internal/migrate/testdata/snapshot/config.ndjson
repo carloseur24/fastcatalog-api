@@ -1,0 +1,1 @@
+{"$id":"tenant","$path":"config/tenant","storeName":"Tienda Prueba","city":"Maracay","billing":{"currency":"USD"},"theme":{"accent":"red"}}

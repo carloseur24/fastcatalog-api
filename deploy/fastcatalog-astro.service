@@ -1,0 +1,27 @@
+[Unit]
+# Only used after the Astro cutover: switch astro.config.mjs to @astrojs/node
+# standalone, build on CI, and ship dist/server/entry.mjs to the VPS.
+Description=Fast Catalog storefront (Astro SSR)
+After=network-online.target fastcatalogd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fastcatalog
+Group=fastcatalog
+WorkingDirectory=/opt/fastcatalog/web
+EnvironmentFile=/etc/fastcatalog/web.env
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=4321
+ExecStart=/usr/bin/node /opt/fastcatalog/web/server/entry.mjs
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/fastcatalog
+
+[Install]
+WantedBy=multi-user.target

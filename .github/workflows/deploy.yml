@@ -1,0 +1,97 @@
+name: Deploy API
+
+# Ships the Go binaries and deploy files to the VPS and runs deploy/vps-setup.sh.
+# Runs on main only after CI succeeds, or manually via workflow_dispatch.
+#
+# Required repository secrets:
+#   VPS_HOST, VPS_USER (sudo-capable), VPS_SSH_KEY
+# Optional secrets:
+#   VPS_PORT (default 22), VPS_OWNER_NAME (default Owner)
+#   VPS_DOMAIN (default api-fastcatalog.sonderbox.cloud)
+#   VPS_TENANT (default fenixsoft)
+#   VPS_OWNER_EMAIL and VPS_BOOTSTRAP_PASSWORD: only needed on the very first
+#   deploy when the tenant has no owner user yet; not needed on later deploys.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-api
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    env:
+      VPS_HOST: ${{ secrets.VPS_HOST }}
+      VPS_USER: ${{ secrets.VPS_USER }}
+      VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
+      VPS_DOMAIN: ${{ secrets.VPS_DOMAIN || 'api-fastcatalog.sonderbox.cloud' }}
+      VPS_OWNER_EMAIL: ${{ secrets.VPS_OWNER_EMAIL }}
+      VPS_OWNER_NAME: ${{ secrets.VPS_OWNER_NAME || 'Owner' }}
+      VPS_TENANT: ${{ secrets.VPS_TENANT || 'fenixsoft' }}
+      VPS_BOOTSTRAP_PASSWORD: ${{ secrets.VPS_BOOTSTRAP_PASSWORD }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build binaries
+        run: make build
+
+      - name: Configure SSH
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          : "${VPS_HOST:?VPS_HOST secret is required}"
+          : "${VPS_USER:?VPS_USER secret is required}"
+          : "${VPS_SSH_KEY:?VPS_SSH_KEY secret is required}"
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$VPS_PORT" -H "$VPS_HOST" >> ~/.ssh/known_hosts
+
+      - name: Prepare remote directory
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/deploy_key -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" \
+            'sudo mkdir -p /opt/fastcatalog/src && sudo chown "$(id -un):$(id -gn)" /opt/fastcatalog/src'
+
+      - name: Sync repository and binaries
+        run: |
+          set -euo pipefail
+          rsync -az --delete \
+            --exclude '.git/' \
+            --exclude '.env' \
+            --exclude '.env.*' \
+            --exclude '.codebase-memory/' \
+            -e "ssh -i ~/.ssh/deploy_key -p $VPS_PORT" \
+            ./ "$VPS_USER@$VPS_HOST:/opt/fastcatalog/src/"
+
+      - name: Run VPS setup
+        run: |
+          set -euo pipefail
+          q() { printf '%q' "$1"; }
+          ssh -i ~/.ssh/deploy_key -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" \
+            "cd /opt/fastcatalog/src && sudo env FC_BOOTSTRAP_PASSWORD=$(q "$VPS_BOOTSTRAP_PASSWORD") \
+              bash deploy/vps-setup.sh --non-interactive \
+              --domain $(q "$VPS_DOMAIN") \
+              --owner-email $(q "$VPS_OWNER_EMAIL") \
+              --owner-name $(q "$VPS_OWNER_NAME") \
+              --tenant $(q "$VPS_TENANT")"

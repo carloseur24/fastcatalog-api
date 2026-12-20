@@ -1,0 +1,33 @@
+# Build output
+bin/
+*.test
+*.out
+*.prof
+coverage.html
+
+# Environment / secrets (examples are tracked)
+.env
+.env.*
+!.env.example
+/deploy/env
+
+# Database dumps / backups
+*.dump
+*.sql.gz
+
+# Logs / runtime files
+*.log
+*.pid
+
+# Tooling caches and generated indexes
+node_modules/
+.pnpm-store/
+.codebase-memory/
+
+# OS / editor junk
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~

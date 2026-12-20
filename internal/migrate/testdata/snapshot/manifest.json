@@ -1,0 +1,55 @@
+{
+  "project": "fixture",
+  "startedAt": "2026-10-28T00:00:00Z",
+  "finishedAt": "2026-10-28T00:00:01Z",
+  "collections": {
+    "catalog": {
+      "lastId": null,
+      "count": 2,
+      "complete": true,
+      "sha256": "15deeef5bb6910a99848fdf83a773b592666bbe5be8b5f7789dd0380ed6bf440"
+    },
+    "categories": {
+      "lastId": null,
+      "count": 1,
+      "complete": true,
+      "sha256": "3889af8d435cd1fa2824629477719bce7af212fdd837ded4d00a27071a46cc37"
+    },
+    "clients": {
+      "lastId": null,
+      "count": 1,
+      "complete": true,
+      "sha256": "78df129255a3f0a67cfbb5777c1e37d39d0091e098ee8bab6f76c5f96788aa03"
+    },
+    "config": {
+      "lastId": null,
+      "count": 1,
+      "complete": true,
+      "sha256": "3396bb61d5ded017ff90e6520f8f837942c81610e757b43effc48d15ab8328c5"
+    },
+    "invoices": {
+      "lastId": null,
+      "count": 1,
+      "complete": true,
+      "sha256": "b025d3ffc9cfaf9796005dff2f39367a8149fb2aa2617794d84f92e4dee3be47"
+    },
+    "price_changes": {
+      "lastId": null,
+      "count": 1,
+      "complete": true,
+      "sha256": "4e62b4f77a76444aab9198aae1cdd5d9240e2d3078d3d2c658d8111ae1640f81"
+    },
+    "sku_index": {
+      "lastId": null,
+      "count": 2,
+      "complete": true,
+      "sha256": "3a5d1e71b5a4526ed6363724fe0ea0d76321338d46d5a3ba1d8d0290b2a5065f"
+    },
+    "stock_movements": {
+      "lastId": null,
+      "count": 1,
+      "complete": true,
+      "sha256": "11f7c56b27fc4ea87de46f74df4d1bceb046a52864ef6ce19006214cadf560cb"
+    }
+  }
+}
