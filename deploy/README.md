@@ -38,6 +38,20 @@ the `fastcatalog` user and directories, installs the binaries, writes
 optional pieces (Firestore import, Sheet credentials, Astro, Cloudflare purge,
 restore drill, rclone) and preserves an existing env file and owner user.
 
+**HTTPS origin (Cloudflare Full mode):** by default the nginx site only listens
+on port 80 (Cloudflare Flexible). If Cloudflare connects to the origin on 443
+(Full / Full strict), pass the origin certificate and key once; their paths are
+persisted in `/etc/fastcatalog/env` as `FC_TLS_CERT` / `FC_TLS_KEY` so later
+deploys keep the 443 listener:
+
+```sh
+sudo bash deploy/vps-setup.sh \
+  --domain api-fastcatalog.sonderbox.cloud \
+  --owner-email owner@example.com \
+  --tls-cert /etc/ssl/sonderbox.cloud.pem \
+  --tls-key /etc/ssl/sonderbox.cloud.key
+```
+
 Manual equivalent:
 
 ```sh

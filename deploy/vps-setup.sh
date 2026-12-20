@@ -27,6 +27,8 @@
 #   --db-name <name>       Database name (default: fastcatalog)
 #   --db-user <name>       Database role (default: fastcatalog_app)
 #   --db-password <pw>     Database role password (default: generated, or reused from env)
+#   --tls-cert <path>      Serve HTTPS on 443 with this certificate chain (also persisted as FC_TLS_CERT)
+#   --tls-key <path>       Private key for --tls-cert (also persisted as FC_TLS_KEY)
 #   --check                Verify only; change nothing and exit 1 if anything is missing
 #   --non-interactive      Fail instead of prompting for missing values
 #   -h, --help             Show this help
@@ -52,6 +54,8 @@ OWNER_NAME="Owner"
 DB_NAME="fastcatalog"
 DB_USER="fastcatalog_app"
 DB_PASSWORD=""
+TLS_CERT_FLAG=""
+TLS_KEY_FLAG=""
 NON_INTERACTIVE=0
 CHECK_ONLY=0
 
@@ -93,6 +97,8 @@ while [[ $# -gt 0 ]]; do
     --db-name)         DB_NAME="${2:-}"; shift 2 ;;
     --db-user)         DB_USER="${2:-}"; shift 2 ;;
     --db-password)     DB_PASSWORD="${2:-}"; shift 2 ;;
+    --tls-cert)        TLS_CERT_FLAG="${2:-}"; shift 2 ;;
+    --tls-key)         TLS_KEY_FLAG="${2:-}"; shift 2 ;;
     --check)           CHECK_ONLY=1; shift ;;
     --non-interactive) NON_INTERACTIVE=1; shift ;;
     -h|--help)         usage; exit 0 ;;
@@ -114,6 +120,16 @@ fi
 [[ -n "$DB_USER" && "$DB_USER" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "invalid --db-user: $DB_USER"
 if [[ -n "$DB_PASSWORD" && ! "$DB_PASSWORD" =~ ^[A-Za-z0-9._-]+$ ]]; then
   die "--db-password may only contain letters, digits, dot, underscore and hyphen"
+fi
+if [[ -n "$TLS_CERT_FLAG" && -z "$TLS_KEY_FLAG" ]] || [[ -z "$TLS_CERT_FLAG" && -n "$TLS_KEY_FLAG" ]]; then
+  die "--tls-cert and --tls-key must be provided together"
+fi
+for tls_path in "$TLS_CERT_FLAG" "$TLS_KEY_FLAG"; do
+  [[ -z "$tls_path" || "$tls_path" =~ ^[A-Za-z0-9._/-]+$ ]] || die "invalid TLS path: $tls_path"
+done
+if [[ -n "$TLS_CERT_FLAG" ]]; then
+  [[ -r "$TLS_CERT_FLAG" ]] || die "--tls-cert not readable: $TLS_CERT_FLAG"
+  [[ -r "$TLS_KEY_FLAG" ]] || die "--tls-key not readable: $TLS_KEY_FLAG"
 fi
 
 if [[ -n "$OWNER_EMAIL" ]]; then
@@ -474,6 +490,9 @@ FC_IMPORT_MAX_DROP_PCT=20
 FC_SHEET_WRITE_ENABLED=false
 FC_KEK=${KEK}
 EOF
+    if [[ -n "$TLS_CERT_FLAG" ]]; then
+      printf 'FC_TLS_CERT=%s\nFC_TLS_KEY=%s\n' "$TLS_CERT_FLAG" "$TLS_KEY_FLAG" >> "$ENV_FILE"
+    fi
     umask 022
     chown root:root "$ENV_FILE"
     chmod 0600 "$ENV_FILE"
@@ -517,6 +536,31 @@ else
     ok "FC_KEK is set"
   fi
 
+  if [[ -n "$TLS_CERT_FLAG" ]]; then
+    tls_env_changed=0
+    if [[ "$(get_env FC_TLS_CERT || true)" != "$TLS_CERT_FLAG" ]]; then
+      if grep -qE '^FC_TLS_CERT=' "$ENV_FILE"; then
+        sed -i "s|^FC_TLS_CERT=.*|FC_TLS_CERT=${TLS_CERT_FLAG}|" "$ENV_FILE"
+      else
+        printf 'FC_TLS_CERT=%s\n' "$TLS_CERT_FLAG" >> "$ENV_FILE"
+      fi
+      tls_env_changed=1
+    fi
+    if [[ "$(get_env FC_TLS_KEY || true)" != "$TLS_KEY_FLAG" ]]; then
+      if grep -qE '^FC_TLS_KEY=' "$ENV_FILE"; then
+        sed -i "s|^FC_TLS_KEY=.*|FC_TLS_KEY=${TLS_KEY_FLAG}|" "$ENV_FILE"
+      else
+        printf 'FC_TLS_KEY=%s\n' "$TLS_KEY_FLAG" >> "$ENV_FILE"
+      fi
+      tls_env_changed=1
+    fi
+    if [[ "$tls_env_changed" -eq 1 ]]; then
+      updated "saved TLS certificate paths in ${ENV_FILE}"
+    else
+      ok "TLS certificate paths already saved in ${ENV_FILE}"
+    fi
+  fi
+
   if [[ -n "$DB_PASSWORD_FLAG" && -n "$PG_PORT" && -z "$env_broken" ]]; then
     if [[ "$(get_env FC_DATABASE_URL || true)" == "$CONSTRUCTED_URL" ]]; then
       ok "FC_DATABASE_URL matches the requested database credentials"
@@ -534,6 +578,16 @@ EFFECTIVE_URL="$(get_env FC_DATABASE_URL || true)"
 EFFECTIVE_SLUG="$(get_env FC_TENANT_SLUG || true)"
 EFFECTIVE_URL="${EFFECTIVE_URL:-$CONSTRUCTED_URL}"
 EFFECTIVE_SLUG="${EFFECTIVE_SLUG:-$TENANT}"
+
+TLS_CERT="${TLS_CERT_FLAG:-$(get_env FC_TLS_CERT || true)}"
+TLS_KEY="${TLS_KEY_FLAG:-$(get_env FC_TLS_KEY || true)}"
+if [[ -n "$TLS_CERT" || -n "$TLS_KEY" ]]; then
+  [[ -n "$TLS_CERT" && -n "$TLS_KEY" ]] || die "FC_TLS_CERT and FC_TLS_KEY must be set together"
+  [[ "$TLS_CERT" =~ ^[A-Za-z0-9._/-]+$ && "$TLS_KEY" =~ ^[A-Za-z0-9._/-]+$ ]] \
+    || die "invalid TLS certificate/key path in ${ENV_FILE}"
+  [[ -r "$TLS_CERT" ]] || die "TLS certificate not readable: $TLS_CERT"
+  [[ -r "$TLS_KEY" ]] || die "TLS private key not readable: $TLS_KEY"
+fi
 
 run_as_app() {
   runuser -u "$APP_USER" -- env \
@@ -718,9 +772,24 @@ fi
 
 log "Nginx site for ${DOMAIN}"
 TMP_NGINX="$(mktemp)"
-TMP_FILES+=("$TMP_NGINX")
+TMP_NGINX_TLS="$(mktemp)"
+TMP_FILES+=("$TMP_NGINX" "$TMP_NGINX_TLS")
 sed -E "s|server_name [A-Za-z0-9.-]+;|server_name ${DOMAIN};|" \
   "${REPO_DIR}/deploy/nginx-fastcatalog.conf" > "$TMP_NGINX"
+if [[ -n "$TLS_CERT" ]]; then
+  awk -v cert="$TLS_CERT" -v key="$TLS_KEY" '
+    /# __FC_TLS_LISTEN__/ {
+      print "    listen 443 ssl http2;"
+      print "    ssl_certificate " cert ";"
+      print "    ssl_certificate_key " key ";"
+      next
+    }
+    { print }
+  ' "$TMP_NGINX" > "$TMP_NGINX_TLS"
+else
+  sed '/# __FC_TLS_LISTEN__/d' "$TMP_NGINX" > "$TMP_NGINX_TLS"
+fi
+mv "$TMP_NGINX_TLS" "$TMP_NGINX"
 
 NGINX_CHANGED=0
 if [[ -f "$SITE_AVAILABLE" ]] && cmp -s "$TMP_NGINX" "$SITE_AVAILABLE"; then
@@ -797,6 +866,19 @@ else
       fi
       sleep 0.5
     done
+    if [[ "$served" -ne 1 ]]; then
+      log "nginx reload did not activate ${DOMAIN}; restarting nginx"
+      systemctl restart nginx
+      updated "restarted nginx to activate ${DOMAIN}"
+      served=0
+      for _ in {1..10}; do
+        if nginx_serves_api; then
+          served=1
+          break
+        fi
+        sleep 0.5
+      done
+    fi
     if [[ "$served" -ne 1 ]]; then
       die "nginx reloaded but ${DOMAIN} /healthz on 127.0.0.1 is not answered by fastcatalogd (check conflicting server_name/listen blocks)"
     fi
