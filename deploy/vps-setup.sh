@@ -765,19 +765,43 @@ else
   die "nginx config test failed"
 fi
 
+nginx_serves_api() {
+  # Verify the *running* nginx serves our site, not a stale config or a
+  # conflicting vhost (e.g. the *.sonderbox.cloud catch-all).
+  local body
+  body="$(curl -sS --max-time 5 -H "Host: ${DOMAIN}" http://127.0.0.1/healthz 2>/dev/null || true)"
+  [[ "$body" == *'"status":"ok"'* ]]
+}
+
 if [[ "$CHECK_ONLY" -eq 1 ]]; then
   if systemctl is-enabled --quiet nginx 2>/dev/null; then ok "nginx is enabled"; else missing "nginx is not enabled"; fi
   if systemctl is-active --quiet nginx 2>/dev/null; then ok "nginx is active"; else missing "nginx is not active"; fi
+  if nginx_serves_api; then
+    ok "nginx serves /healthz for ${DOMAIN}"
+  else
+    missing "nginx is not serving /healthz for ${DOMAIN} on 127.0.0.1 (stale running config or conflicting vhost)"
+  fi
 else
   if ! systemctl is-enabled --quiet nginx 2>/dev/null; then
     systemctl enable nginx >/dev/null 2>&1 || true
     updated "enabled nginx"
   fi
-  if [[ "$NGINX_CHANGED" -eq 1 ]] || ! systemctl is-active --quiet nginx 2>/dev/null; then
+  if [[ "$NGINX_CHANGED" -eq 1 ]] || ! systemctl is-active --quiet nginx 2>/dev/null || ! nginx_serves_api; then
     systemctl reload-or-restart nginx
     updated "reloaded nginx"
+    served=0
+    for _ in {1..10}; do
+      if nginx_serves_api; then
+        served=1
+        break
+      fi
+      sleep 0.5
+    done
+    if [[ "$served" -ne 1 ]]; then
+      die "nginx reloaded but ${DOMAIN} /healthz on 127.0.0.1 is not answered by fastcatalogd (check conflicting server_name/listen blocks)"
+    fi
   else
-    ok "nginx already running with current config"
+    ok "nginx already serving ${DOMAIN} with current config"
   fi
 fi
 
