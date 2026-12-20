@@ -813,7 +813,15 @@ fi
 
 CRON_SVC=""
 for svc in cron cronie crond; do
-  if systemctl list-unit-files "${svc}.service" 2>/dev/null | grep -q "^${svc}\.service"; then
+  # Avoid piping into an early-exiting grep under pipefail: consume systemctl's
+  # full output in awk, then fall back to the unit file locations.
+  unit_name="$(systemctl list-unit-files --no-legend --plain "${svc}.service" 2>/dev/null \
+    | awk -v s="${svc}.service" '$1 == s { found = 1 } END { if (found) print s }' || true)"
+  if [[ "$unit_name" == "${svc}.service" ]] \
+    || systemctl cat "${svc}.service" >/dev/null 2>&1 \
+    || [[ -f "/etc/systemd/system/${svc}.service" \
+       || -f "/usr/lib/systemd/system/${svc}.service" \
+       || -f "/lib/systemd/system/${svc}.service" ]]; then
     CRON_SVC="$svc"
     break
   fi
