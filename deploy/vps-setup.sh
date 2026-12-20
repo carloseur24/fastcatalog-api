@@ -150,17 +150,17 @@ pkg_installed() {
 
 log "Base packages"
 MISSING_PKGS=()
-for pkg in nginx ca-certificates curl openssl cron postgresql-client-common; do
+for pkg in nginx ca-certificates curl openssl cron postgresql-client-common postgresql-common; do
   pkg_installed "$pkg" || MISSING_PKGS+=("$pkg")
 done
 if [[ "${#MISSING_PKGS[@]}" -eq 0 ]]; then
-  ok "base packages installed (nginx, curl, openssl, cron, postgresql-client-common)"
+  ok "base packages installed (nginx, curl, openssl, cron, postgresql-common)"
 elif [[ "$CHECK_ONLY" -eq 1 ]]; then
   missing "base packages to install: ${MISSING_PKGS[*]}"
 else
   export DEBIAN_FRONTEND=noninteractive
   log "Installing missing packages: ${MISSING_PKGS[*]}"
-  apt-get update -qq
+  apt-get update -qq --allow-releaseinfo-change
   apt-get install -y -qq "${MISSING_PKGS[@]}" >/dev/null
   updated "installed packages: ${MISSING_PKGS[*]}"
 fi
@@ -180,17 +180,34 @@ elif [[ "$CHECK_ONLY" -eq 1 ]]; then
 else
   log "Installing PostgreSQL ${PG_MAJOR}"
   export DEBIAN_FRONTEND=noninteractive
-  if ! apt-get install -y -qq "postgresql-${PG_MAJOR}" "postgresql-client-${PG_MAJOR}" >/dev/null 2>&1; then
+  pg_install_out=""
+  if ! pg_install_out="$(apt-get install -y -qq "postgresql-${PG_MAJOR}" "postgresql-client-${PG_MAJOR}" 2>&1)"; then
     log "Adding PGDG apt repository for PostgreSQL ${PG_MAJOR}"
     install -d /usr/share/postgresql-common/pgdg
     curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
       -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
     printf 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt %s-pgdg main\n' \
       "${VERSION_CODENAME}" > /etc/apt/sources.list.d/pgdg.list
-    apt-get update -qq
-    apt-get install -y -qq "postgresql-${PG_MAJOR}" "postgresql-client-${PG_MAJOR}" >/dev/null
+    apt-get update -qq --allow-releaseinfo-change
+    if ! pg_install_out="$(apt-get install -y -qq "postgresql-${PG_MAJOR}" "postgresql-client-${PG_MAJOR}" 2>&1)"; then
+      printf '%s\n' "$pg_install_out" >&2
+      die "installing PostgreSQL ${PG_MAJOR} failed"
+    fi
   fi
-  pg_cluster_present || die "PostgreSQL ${PG_MAJOR} cluster was not created"
+  if ! pg_cluster_present; then
+    if command -v pg_createcluster >/dev/null 2>&1 \
+      && dpkg-query -W -f='${Status}' "postgresql-${PG_MAJOR}" 2>/dev/null | grep -q 'install ok installed'; then
+      log "Creating PostgreSQL ${PG_MAJOR} cluster main"
+      pg_createcluster "${PG_MAJOR}" main
+    fi
+  fi
+  if ! pg_cluster_present; then
+    printf 'pg_lsclusters output:\n%s\n' "$(pg_lsclusters -h 2>&1 || true)" >&2
+    printf 'postgresql-%s package: %s\n' "$PG_MAJOR" \
+      "$(dpkg-query -W -f='${Status}' "postgresql-${PG_MAJOR}" 2>&1 || true)" >&2
+    printf 'pg_createcluster: %s\n' "$(command -v pg_createcluster || echo 'not found')" >&2
+    die "PostgreSQL ${PG_MAJOR} cluster was not created"
+  fi
   updated "installed PostgreSQL ${PG_MAJOR}"
 fi
 
