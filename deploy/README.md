@@ -93,9 +93,10 @@ read-only and be retired.
 
 `scripts/import-firestore.sh` runs the whole one-off import locally and on the
 VPS. Snapshot credentials stay on the machine that runs it — only the NDJSON
-snapshot is copied; the script reads `FIRESTORE_PROJECT_ID`,
+snapshot is copied. It reads `FIRESTORE_PROJECT_ID`,
 `FIRESTORE_CLIENT_EMAIL`, `FIRESTORE_PRIVATE_KEY` from the environment or
-`tools/.env`:
+auto-discovers an env file in this order: `--env-file`, `FIRESTORE_ENV_FILE`,
+`tools/.env`, `./.env`, `../fastcatalog/.env`, `../fast-catalog/.env`:
 
 ```sh
 # full flow: snapshot locally, validate, rsync, inspect -> apply -> verify
