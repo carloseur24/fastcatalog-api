@@ -159,6 +159,42 @@ The owner password for the API login is prompted hidden (or
 GitHub Actions `import-sheets.yml` schedule that wrote Sheet changes to
 Firestore.
 
+### Node workers (`images.optimize`, `google.health`)
+
+The scheduler also owns `google-health` (daily 07:00) and `optimize-images`
+(weekdays 08:30, 11:30, 14:30, 17:30, 20:30 America/Caracas). They run the
+storefront's Node scripts through `jobs.NodeHandler` as user `fastcatalog` with
+cwd `/opt/fastcatalog`.
+
+`scripts/configure-node-workers.sh` prepares the VPS from the local storefront
+checkout + env in one pass:
+
+- installs Node 24 (official tarball, checksum-verified) if missing
+- bundles `scripts/optimize-images.ts`, `scripts/google-health.ts` and their
+  libs into `/opt/fastcatalog/scripts` + `/opt/fastcatalog/src/lib`
+- installs a minimal npm project in `/opt/fastcatalog` (`googleapis`, `sharp`, `tsx`)
+- writes the Google OAuth / service-account / Drive folder / Sheet env plus
+  `FC_API_URL=http://127.0.0.1:8080`, `FC_REPO_ROOT=/opt/fastcatalog`,
+  `IMAGE_OPTIMIZATION_MANIFEST=/var/lib/fastcatalog/image-optimization.csv`
+  into `/etc/fastcatalog/env` (0600 root)
+- restarts `fastcatalogd`, checks health, then triggers `google.health` and
+  `images.optimize` as owner, printing both job results
+
+```sh
+# uses ../fastcatalog/.env by default; override with --web-repo / --env-file
+VPS_HOST=104.207.82.39 VPS_PORT=2222 VPS_USER=user \
+  FC_OWNER_EMAIL=owner@example.com ./scripts/configure-node-workers.sh
+
+# validate the local env + bundled sources only
+./scripts/configure-node-workers.sh --validate-only
+```
+
+`optimize-images.ts` runs in apply mode when invoked with `--payload`, prints
+JSON to stdout, and maps manifest SKUs from the Go API public catalog (no
+Firestore). `google-health.ts` prints JSON in `--payload` mode. The storefront
+workflows `optimize-images.yml` and `google-health.yml` are retired with the
+paired storefront PR.
+
 ## CI/CD
 
 `.github/workflows/ci.yml` runs the Go quality gates (`make ci`). `deploy.yml`
