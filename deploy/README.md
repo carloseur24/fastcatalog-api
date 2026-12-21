@@ -84,6 +84,39 @@ sudo ln -sf /etc/nginx/sites-available/fastcatalog /etc/nginx/sites-enabled/fast
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
+## One-off Firestore import
+
+Firebase is a **migration source only**: the Go API has no Firebase/Firestore
+dependency and never reads it at runtime. After the import the catalog flows
+from PostgreSQL (writes/admin) and the Sheet importer, and Firestore can stay
+read-only and be retired.
+
+`scripts/import-firestore.sh` runs the whole one-off import locally and on the
+VPS. Snapshot credentials stay on the machine that runs it — only the NDJSON
+snapshot is copied; the script reads `FIRESTORE_PROJECT_ID`,
+`FIRESTORE_CLIENT_EMAIL`, `FIRESTORE_PRIVATE_KEY` from the environment or
+`tools/.env`:
+
+```sh
+# full flow: snapshot locally, validate, rsync, inspect -> apply -> verify
+VPS_HOST=104.207.82.39 VPS_PORT=2222 VPS_USER=user \
+  ./scripts/import-firestore.sh
+# snapshot only (validate counts, no VPS access)
+./scripts/import-firestore.sh --local-only
+# re-run the VPS import with an existing snapshot
+./scripts/import-firestore.sh --skip-snapshot
+# resume an interrupted snapshot
+./scripts/import-firestore.sh --resume
+```
+
+The script validates the manifest (all collections complete, non-empty
+catalog), takes a `pg_dump` of the current database into
+`/var/lib/fastcatalog/backups/pre-import-*.dump`, installs the snapshot at
+`/var/lib/fastcatalog/snapshot`, and runs `inspect`, `apply` and `verify` as
+`fastcatalog`. `verify` must pass; `apply` is idempotent. Snapshot generation
+can take a while and uses Firestore reads — `--resume` continues from the last
+document id.
+
 ## CI/CD
 
 `.github/workflows/ci.yml` runs the Go quality gates (`make ci`). `deploy.yml`
