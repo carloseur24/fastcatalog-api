@@ -29,6 +29,7 @@
 #   --db-password <pw>     Database role password (default: generated, or reused from env)
 #   --tls-cert <path>      Serve HTTPS on 443 with this certificate chain (also persisted as FC_TLS_CERT)
 #   --tls-key <path>       Private key for --tls-cert (also persisted as FC_TLS_KEY)
+#   --short-base-url <url> Public base for /s/{slug} links (persisted as FC_SHORT_BASE_URL; e.g. the storefront origin)
 #   --check                Verify only; change nothing and exit 1 if anything is missing
 #   --non-interactive      Fail instead of prompting for missing values
 #   -h, --help             Show this help
@@ -56,6 +57,7 @@ DB_USER="fastcatalog_app"
 DB_PASSWORD=""
 TLS_CERT_FLAG=""
 TLS_KEY_FLAG=""
+SHORT_BASE_URL=""
 NON_INTERACTIVE=0
 CHECK_ONLY=0
 
@@ -99,6 +101,7 @@ while [[ $# -gt 0 ]]; do
     --db-password)     DB_PASSWORD="${2:-}"; shift 2 ;;
     --tls-cert)        TLS_CERT_FLAG="${2:-}"; shift 2 ;;
     --tls-key)         TLS_KEY_FLAG="${2:-}"; shift 2 ;;
+    --short-base-url)  SHORT_BASE_URL="${2:-}"; shift 2 ;;
     --check)           CHECK_ONLY=1; shift ;;
     --non-interactive) NON_INTERACTIVE=1; shift ;;
     -h|--help)         usage; exit 0 ;;
@@ -130,6 +133,11 @@ done
 if [[ -n "$TLS_CERT_FLAG" ]]; then
   [[ -r "$TLS_CERT_FLAG" ]] || die "--tls-cert not readable: $TLS_CERT_FLAG"
   [[ -r "$TLS_KEY_FLAG" ]] || die "--tls-key not readable: $TLS_KEY_FLAG"
+fi
+if [[ -n "$SHORT_BASE_URL" ]]; then
+  SHORT_BASE_URL="${SHORT_BASE_URL%/}"
+  [[ "$SHORT_BASE_URL" =~ ^https?://[A-Za-z0-9._:-]+(/[A-Za-z0-9._~/-]*)?$ ]] \
+    || die "invalid --short-base-url: $SHORT_BASE_URL"
 fi
 
 if [[ -n "$OWNER_EMAIL" ]]; then
@@ -489,6 +497,7 @@ FC_IMPORT_MIN_ROWS=50
 FC_IMPORT_MAX_DROP_PCT=20
 FC_SHEET_WRITE_ENABLED=false
 FC_KEK=${KEK}
+FC_SHORT_BASE_URL=${SHORT_BASE_URL}
 EOF
     if [[ -n "$TLS_CERT_FLAG" ]]; then
       printf 'FC_TLS_CERT=%s\nFC_TLS_KEY=%s\n' "$TLS_CERT_FLAG" "$TLS_KEY_FLAG" >> "$ENV_FILE"
@@ -561,6 +570,23 @@ else
     fi
   fi
 
+  if [[ -n "$SHORT_BASE_URL" ]]; then
+    current_short_base="$(get_env FC_SHORT_BASE_URL || true)"
+    if [[ "$current_short_base" == "$SHORT_BASE_URL" ]]; then
+      ok "FC_SHORT_BASE_URL already set to ${SHORT_BASE_URL}"
+    elif [[ "$CHECK_ONLY" -eq 1 ]]; then
+      missing "FC_SHORT_BASE_URL in ${ENV_FILE} is not ${SHORT_BASE_URL}"
+    else
+      if grep -qE '^FC_SHORT_BASE_URL=' "$ENV_FILE"; then
+        sed -i "s|^FC_SHORT_BASE_URL=.*|FC_SHORT_BASE_URL=${SHORT_BASE_URL}|" "$ENV_FILE"
+      else
+        printf 'FC_SHORT_BASE_URL=%s\n' "$SHORT_BASE_URL" >> "$ENV_FILE"
+      fi
+      updated "saved FC_SHORT_BASE_URL=${SHORT_BASE_URL} in ${ENV_FILE}"
+      NEED_RESTART=1
+    fi
+  fi
+
   if [[ -n "$DB_PASSWORD_FLAG" && -n "$PG_PORT" && -z "$env_broken" ]]; then
     if [[ "$(get_env FC_DATABASE_URL || true)" == "$CONSTRUCTED_URL" ]]; then
       ok "FC_DATABASE_URL matches the requested database credentials"
@@ -624,6 +650,28 @@ if [[ "$PG_READY" -eq 1 ]] && id "$APP_USER" >/dev/null 2>&1 && [[ -x "$MIGRATE_
   fi
 elif [[ "$CHECK_ONLY" -eq 1 ]]; then
   missing "cannot verify migrations (database or binary unavailable)"
+fi
+
+# --- storefront API token --------------------------------------------------
+
+log "Storefront API token"
+if [[ "$PG_READY" -eq 1 ]] && id "$APP_USER" >/dev/null 2>&1 && [[ -x "$MIGRATE_BIN" ]]; then
+  if grant_out="$(run_as_app "$MIGRATE_BIN" api-token grant \
+      --tenant "$EFFECTIVE_SLUG" --name storefront --scopes short-links:write 2>&1)"; then
+    if grep -q '^granted scopes' <<<"$grant_out"; then
+      updated "granted short-links:write to storefront API token"
+    else
+      ok "storefront API token already holds short-links:write"
+    fi
+  elif [[ "$CHECK_ONLY" -eq 1 ]]; then
+    missing "active storefront API token with short-links:write scope"
+  else
+    warn "no active storefront API token found; create one with:"
+    warn "  fastcatalog-migrate api-token create --tenant ${EFFECTIVE_SLUG} --name storefront --scopes short-links:write"
+    warn "and set FC_API_APP_TOKEN (or FC_API_TOKEN) in the Netlify server env"
+  fi
+elif [[ "$CHECK_ONLY" -eq 1 ]]; then
+  missing "cannot verify storefront API token (database or binary unavailable)"
 fi
 
 # --- owner user ------------------------------------------------------------
@@ -977,11 +1025,8 @@ cat <<EOF
   Backups:    ${CRON_FILE} -> ${STATE_ROOT}/backups
 
 Next manual steps (optional):
-  - Create the storefront token:
-      set -a; . ${ENV_FILE}; set +a
-      runuser -u ${APP_USER} -- env FC_DATABASE_URL="\$FC_DATABASE_URL" \\
-        ${APP_ROOT}/bin/fastcatalog-migrate api-token create \\
-        --tenant ${EFFECTIVE_SLUG} --name storefront --scopes short-links:write
+  - If the deploy log warned that no active storefront token exists, create one and store it
+    in the Netlify server env as FC_API_APP_TOKEN (or reuse FC_API_TOKEN after `api-token grant`).
   - Point DNS at the VPS through Cloudflare (TLS terminates there; nginx listens on 80).
   - Firestore data import: snapshot + fastcatalog-migrate inspect/plan/apply/verify.
   - Sheet import: set FC_SHEET_ID and FC_GOOGLE_CREDENTIALS_FILE in ${ENV_FILE}, then restart fastcatalogd.
