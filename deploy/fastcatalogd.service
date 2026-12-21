@@ -10,6 +10,8 @@ User=fastcatalog
 Group=fastcatalog
 WorkingDirectory=/opt/fastcatalog
 EnvironmentFile=/etc/fastcatalog/env
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=FC_NODE_BIN=/usr/local/bin/node
 ExecStart=/opt/fastcatalog/bin/fastcatalogd
 Restart=always
 RestartSec=3
