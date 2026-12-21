@@ -24,15 +24,25 @@ PG_BIN_DIR="${FC_PG_BIN_DIR:-/usr/lib/postgresql/16/bin}"
 if [ -x "${PG_BIN_DIR}/pg_dump" ]; then PG_DUMP="${PG_BIN_DIR}/pg_dump"; else PG_DUMP=pg_dump; fi
 if [ -x "${PG_BIN_DIR}/pg_restore" ]; then PG_RESTORE="${PG_BIN_DIR}/pg_restore"; else PG_RESTORE=pg_restore; fi
 
-"$PG_DUMP" --dbname "$FC_DATABASE_URL" --format=custom --no-owner --no-privileges --file "$FILE"
-"$PG_RESTORE" --list "$FILE" >/dev/null
+TMP="${FILE}.tmp"
+trap 'rm -f "$TMP"' EXIT
+
+# Dump to a temp file and only publish it after pg_dump and pg_restore --list
+# succeed, so a failed run never leaves a 0-byte .dump behind.
+"$PG_DUMP" --dbname "$FC_DATABASE_URL" --format=custom --no-owner --no-privileges --file "$TMP"
+"$PG_RESTORE" --list "$TMP" >/dev/null
 
 # Fail loudly if the dump is implausibly small (an empty database is ~20 KB).
-SIZE=$(stat -c%s "$FILE")
+SIZE=$(stat -c%s "$TMP")
 if [ "$SIZE" -lt 10000 ]; then
-  echo "backup looks empty (${SIZE} bytes): $FILE" >&2
+  echo "backup looks empty (${SIZE} bytes): $TMP" >&2
   exit 1
 fi
+mv "$TMP" "$FILE"
+trap - EXIT
+
+# Clean up empty artifacts left by earlier failed runs.
+find "$DIR" -name 'fastcatalog-*.dump' -size 0 -delete
 
 if [ -n "${FC_BACKUP_REMOTE:-}" ]; then
   rclone copy "$FILE" "$FC_BACKUP_REMOTE"
