@@ -285,6 +285,18 @@ func normalizeAPITokenInput(tenantID uuid.UUID, name string, scopes []string, ex
 		return "", nil, errors.New("api token: name must be between 1 and 80 characters")
 	}
 
+	normalized, err := normalizeAPITokenScopes(scopes)
+	if err != nil {
+		return "", nil, err
+	}
+	if expiresAt != nil && !expiresAt.After(time.Now()) {
+		return "", nil, errors.New("api token: expiry must be in the future")
+	}
+	return name, normalized, nil
+}
+
+// normalizeAPITokenScopes validates and de-duplicates a scope grant.
+func normalizeAPITokenScopes(scopes []string) ([]string, error) {
 	normalized := make([]string, 0, len(scopes))
 	seen := make(map[string]struct{}, len(scopes))
 	for _, scope := range scopes {
@@ -293,7 +305,7 @@ func normalizeAPITokenInput(tenantID uuid.UUID, name string, scopes []string, ex
 			continue
 		}
 		if !ValidAPITokenScope(scope) {
-			return "", nil, fmt.Errorf("api token: unknown scope %q", scope)
+			return nil, fmt.Errorf("api token: unknown scope %q", scope)
 		}
 		if _, duplicate := seen[scope]; duplicate {
 			continue
@@ -302,12 +314,69 @@ func normalizeAPITokenInput(tenantID uuid.UUID, name string, scopes []string, ex
 		normalized = append(normalized, scope)
 	}
 	if len(normalized) == 0 {
-		return "", nil, errors.New("api token: at least one scope is required")
+		return nil, errors.New("api token: at least one scope is required")
 	}
-	if expiresAt != nil && !expiresAt.After(time.Now()) {
-		return "", nil, errors.New("api token: expiry must be in the future")
+	return normalized, nil
+}
+
+// GrantAPITokenScopes adds scopes to an existing active token without rotating
+// its secret. It is used by deployment automation to extend a storefront token
+// that was created for another scope.
+func (s *Service) GrantAPITokenScopes(ctx context.Context, tenantID uuid.UUID, name string, scopes []string) (APITokenRecord, bool, error) {
+	name = strings.TrimSpace(name)
+	if tenantID == uuid.Nil || name == "" {
+		return APITokenRecord{}, false, errors.New("api token: tenant and name are required")
 	}
-	return name, normalized, nil
+	normalized, err := normalizeAPITokenScopes(scopes)
+	if err != nil {
+		return APITokenRecord{}, false, err
+	}
+
+	records, err := s.tokens.ListAPITokens(ctx, tenantID)
+	if err != nil {
+		return APITokenRecord{}, false, err
+	}
+
+	var target *APITokenRecord
+	for i := range records {
+		if !strings.EqualFold(records[i].Name, name) {
+			continue
+		}
+		if records[i].RevokedAt != nil {
+			continue
+		}
+		if records[i].ExpiresAt != nil && !records[i].ExpiresAt.After(time.Now()) {
+			continue
+		}
+		target = &records[i]
+		break
+	}
+	if target == nil {
+		return APITokenRecord{}, false, fmt.Errorf("api token %q not found or inactive", name)
+	}
+
+	merged := append([]string(nil), target.Scopes...)
+	changed := false
+	for _, scope := range normalized {
+		if target.HasScope(scope) {
+			continue
+		}
+		merged = append(merged, scope)
+		changed = true
+	}
+	target.Scopes = merged
+	if !changed {
+		return *target, false, nil
+	}
+
+	updated, err := s.tokens.UpdateAPITokenScopes(ctx, tenantID, target.Name, merged)
+	if err != nil {
+		return APITokenRecord{}, false, err
+	}
+	if !updated {
+		return APITokenRecord{}, false, fmt.Errorf("api token %q was revoked during update", name)
+	}
+	return *target, true, nil
 }
 
 // ListAPITokens returns every application token for a tenant. The token secret

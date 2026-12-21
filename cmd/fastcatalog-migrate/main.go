@@ -334,7 +334,7 @@ func runAPIToken(args []string) error {
 	}
 
 	switch subcommand {
-	case "create", "rotate", "list", "revoke":
+	case "create", "rotate", "grant", "list", "revoke":
 	default:
 		return fmt.Errorf("unknown api-token command %q", subcommand)
 	}
@@ -407,6 +407,22 @@ func runAPIToken(args []string) error {
 		fmt.Printf("scopes: %s\n", strings.Join(record.Scopes, ", "))
 		fmt.Println("token (shown once; store it now):")
 		fmt.Println(token)
+		return nil
+
+	case "grant":
+		if strings.TrimSpace(*name) == "" {
+			return errors.New("api-token grant requires --name")
+		}
+		record, changed, err := service.GrantAPITokenScopes(ctx, tenantID, *name, splitScopes(*scopes))
+		if err != nil {
+			return err
+		}
+		if changed {
+			fmt.Printf("granted scopes on API token %q for tenant %s\n", record.Name, slug)
+		} else {
+			fmt.Printf("API token %q already has the requested scopes for tenant %s\n", record.Name, slug)
+		}
+		fmt.Printf("scopes: %s\n", strings.Join(record.Scopes, ", "))
 		return nil
 
 	case "list":
@@ -487,6 +503,8 @@ setup:
                                 create a scoped server-to-server token (shown once)
   api-token rotate --name N --scopes S [--expires-at RFC3339]
                                 replace a token secret in place (shown once)
+  api-token grant --name N --scopes S
+                                add scopes to an active token, keeping its secret
   api-token list               list application tokens (never prints secrets)
   api-token revoke --name N    revoke an application token
 

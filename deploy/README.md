@@ -71,6 +71,11 @@ sudo -u fastcatalog env FC_BOOTSTRAP_PASSWORD='…' \
 sudo -u fastcatalog /opt/fastcatalog/bin/fastcatalog-migrate api-token create \
   --tenant fenixsoft --name storefront --scopes short-links:write
 # Rotate later with the same command name `rotate`; the old secret stops at once.
+# If the storefront already has a `storefront` token (e.g. FC_API_TOKEN for the
+# product mirror), `api-token grant --name storefront --scopes short-links:write`
+# adds the scope while keeping the existing secret. The deploy workflow runs
+# this grant and writes FC_SHORT_BASE_URL (default: the storefront origin)
+# automatically, so merging the short-link PR needs no VPS edit.
 
 # 4. Service
 sudo systemctl daemon-reload
