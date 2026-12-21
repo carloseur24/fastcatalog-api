@@ -136,8 +136,10 @@ else
   fi
 
   command -v pnpm >/dev/null 2>&1 || die "pnpm is required to run the snapshot tool"
-  if [[ ! -d "${TOOLS_DIR}/node_modules" ]]; then
-    log "Installing tools dependencies"
+  log "Installing tools dependencies"
+  if [[ -f "${TOOLS_DIR}/pnpm-lock.yaml" ]]; then
+    (cd "$TOOLS_DIR" && pnpm install --frozen-lockfile)
+  else
     (cd "$TOOLS_DIR" && pnpm install)
   fi
 
