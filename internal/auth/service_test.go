@@ -344,6 +344,60 @@ func TestAPITokenRotation(t *testing.T) {
 	}
 }
 
+func TestAPITokenGrantAddsScopesWithoutRotatingSecret(t *testing.T) {
+	service, _ := testService(t)
+	ctx := context.Background()
+	tenant := uuid.MustParse(serviceTenantID)
+
+	token, _, err := service.CreateAPIToken(ctx, tenant, "storefront", []string{auth.ScopeProductsWrite}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	record, changed, err := service.GrantAPITokenScopes(ctx, tenant, "STOREFRONT", []string{auth.ScopeShortLinksWrite})
+	if err != nil {
+		t.Fatalf("GrantAPITokenScopes: %v", err)
+	}
+	if !changed {
+		t.Fatal("GrantAPITokenScopes reported no change")
+	}
+	if len(record.Scopes) != 2 || !record.HasScope(auth.ScopeProductsWrite) || !record.HasScope(auth.ScopeShortLinksWrite) {
+		t.Fatalf("scopes = %v, want products:write and short-links:write", record.Scopes)
+	}
+
+	resolved, err := service.AuthenticateAPIToken(ctx, token)
+	if err != nil {
+		t.Fatalf("the existing secret stopped working: %v", err)
+	}
+	if !resolved.HasScope(auth.ScopeShortLinksWrite) {
+		t.Fatalf("resolved scopes = %v, want short-links:write", resolved.Scopes)
+	}
+
+	again, changed, err := service.GrantAPITokenScopes(ctx, tenant, "storefront", []string{auth.ScopeShortLinksWrite})
+	if err != nil {
+		t.Fatalf("second GrantAPITokenScopes: %v", err)
+	}
+	if changed {
+		t.Fatal("idempotent grant reported a change")
+	}
+	if len(again.Scopes) != 2 {
+		t.Fatalf("idempotent grant scopes = %v", again.Scopes)
+	}
+}
+
+func TestAPITokenGrantRejectsMissingOrInvalidInput(t *testing.T) {
+	service, _ := testService(t)
+	ctx := context.Background()
+	tenant := uuid.MustParse(serviceTenantID)
+
+	if _, _, err := service.GrantAPITokenScopes(ctx, tenant, "missing", []string{auth.ScopeShortLinksWrite}); err == nil {
+		t.Fatal("GrantAPITokenScopes accepted an unknown name")
+	}
+	if _, _, err := service.GrantAPITokenScopes(ctx, tenant, "storefront", []string{"everything:write"}); err == nil {
+		t.Fatal("GrantAPITokenScopes accepted an unknown scope")
+	}
+}
+
 func TestAPITokenRotationRejectsUnknownName(t *testing.T) {
 	service, _ := testService(t)
 	ctx := context.Background()
