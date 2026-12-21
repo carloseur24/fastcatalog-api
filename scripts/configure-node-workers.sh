@@ -496,7 +496,15 @@ trigger_and_wait() {
   job_id="$(node -e '
 const fs = require("node:fs");
 const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-const active = (data.items || []).find((j) => j.status === "queued" || j.status === "running");
+const cutoff = Date.now() + 15000;
+const active = (data.items || []).find((j) => {
+  if (j.status === "running") return true;
+  if (j.status !== "queued") return false;
+  // Ignore old failed attempts sitting in retry backoff: enqueue a fresh job.
+  if (j.last_error) return false;
+  const runAfter = Date.parse(j.run_after || "");
+  return Number.isFinite(runAfter) ? runAfter <= cutoff : true;
+});
 if (active) process.stdout.write(active.id);
 ' "$TMP_DIR/jobs.json")"
 
