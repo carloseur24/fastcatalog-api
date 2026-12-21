@@ -279,6 +279,20 @@ func (s *Store) RotateAPIToken(ctx context.Context, tenantID uuid.UUID, name str
 	return tag.RowsAffected() > 0, nil
 }
 
+// UpdateAPITokenScopes replaces an active token's scopes without touching its
+// secret, so deployment automation can widen an existing storefront token.
+func (s *Store) UpdateAPITokenScopes(ctx context.Context, tenantID uuid.UUID, name string, scopes []string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE api_tokens
+		   SET scopes = $3
+		 WHERE tenant_id = $1 AND lower(name) = lower($2) AND revoked_at IS NULL`,
+		tenantID, name, scopes)
+	if err != nil {
+		return false, fmt.Errorf("update api token scopes: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 // RevokeAPIToken marks an active token revoked. It reports whether a row matched.
 func (s *Store) RevokeAPIToken(ctx context.Context, tenantID uuid.UUID, name string) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `
