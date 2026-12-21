@@ -118,6 +118,42 @@ catalog), takes a `pg_dump` of the current database into
 can take a while and uses Firestore reads — `--resume` continues from the last
 document id.
 
+## Sheet synchronization
+
+The Go API scheduler owns the recurring Sheet → PostgreSQL import. Migration
+`0006` seeds `sheet.import` on Mon–Fri at 08, 11, 14, 17 and 20
+`America/Caracas`; the worker reads the Sheet read-only, upserts Sheet-owned
+product fields, writes stock movements for quantity deltas, retires missing
+products as `missing_from_source`, and guards against truncated reads with
+`FC_IMPORT_MIN_ROWS` / `FC_IMPORT_MAX_DROP_PCT`. Every run is recorded in
+`sync_runs` and exposed by `GET /v1/sync/status`. `FC_SHEET_WRITE_ENABLED` stays
+`false` (no write-back to the Sheet).
+
+`scripts/configure-sheet-sync.sh` configures the VPS from the local storefront
+`.env` in one shot: it builds the service-account JSON locally, uploads it to
+`/etc/fastcatalog/google-service-account.json` (0640 root:fastcatalog), writes
+`FC_SHEET_ID`, `FC_SHEET_RANGE` and `FC_GOOGLE_CREDENTIALS_FILE` into
+`/etc/fastcatalog/env`, restarts `fastcatalogd` and triggers a `sheet.import`
+job through the API (reusing an already queued/running import instead of
+creating a duplicate):
+
+```sh
+# reads SHEET_ID, SHEET_RANGE, GOOGLE_SERVICE_ACCOUNT_EMAIL/PRIVATE_KEY from
+# ../fastcatalog/.env (or pass --env-file <path>)
+VPS_HOST=104.207.82.39 VPS_PORT=2222 VPS_USER=user \
+  FC_OWNER_EMAIL=owner@example.com ./scripts/configure-sheet-sync.sh
+
+# validate the local env without touching the VPS
+./scripts/configure-sheet-sync.sh --validate-only
+# configure only, trigger later
+./scripts/configure-sheet-sync.sh --skip-trigger
+```
+
+The owner password for the API login is prompted hidden (or
+`FC_OWNER_PASSWORD` for non-interactive runs). This replaces the temporary
+GitHub Actions `import-sheets.yml` schedule that wrote Sheet changes to
+Firestore.
+
 ## CI/CD
 
 `.github/workflows/ci.yml` runs the Go quality gates (`make ci`). `deploy.yml`
