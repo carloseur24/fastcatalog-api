@@ -8,6 +8,7 @@ name: Deploy API
 # Optional secrets:
 #   VPS_PORT (default 22), VPS_OWNER_NAME (default Owner)
 #   VPS_DOMAIN (default api-fastcatalog.sonderbox.cloud)
+#   VPS_SHORT_BASE_URL (default https://fastcatalog.sonderbox.cloud)
 #   VPS_TENANT (default fenixsoft)
 #   VPS_OWNER_EMAIL and VPS_BOOTSTRAP_PASSWORD: only needed on the very first
 #   deploy when the tenant has no owner user yet; not needed on later deploys.
@@ -35,6 +36,7 @@ jobs:
       VPS_USER: ${{ secrets.VPS_USER }}
       VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
       VPS_DOMAIN: ${{ secrets.VPS_DOMAIN || 'api-fastcatalog.sonderbox.cloud' }}
+      VPS_SHORT_BASE_URL: ${{ secrets.VPS_SHORT_BASE_URL || 'https://fastcatalog.sonderbox.cloud' }}
       VPS_OWNER_EMAIL: ${{ secrets.VPS_OWNER_EMAIL }}
       VPS_OWNER_NAME: ${{ secrets.VPS_OWNER_NAME || 'Owner' }}
       VPS_TENANT: ${{ secrets.VPS_TENANT || 'fenixsoft' }}
@@ -92,6 +94,7 @@ jobs:
             "cd /opt/fastcatalog/src && sudo env FC_BOOTSTRAP_PASSWORD=$(q "$VPS_BOOTSTRAP_PASSWORD") \
               bash deploy/vps-setup.sh --non-interactive \
               --domain $(q "$VPS_DOMAIN") \
+              --short-base-url $(q "$VPS_SHORT_BASE_URL") \
               --owner-email $(q "$VPS_OWNER_EMAIL") \
               --owner-name $(q "$VPS_OWNER_NAME") \
               --tenant $(q "$VPS_TENANT")"
