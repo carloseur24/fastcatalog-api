@@ -17,8 +17,15 @@ FILE="${DIR}/fastcatalog-${STAMP}.dump"
 mkdir -p "$DIR"
 umask 077
 
-pg_dump --dbname "$FC_DATABASE_URL" --format=custom --no-owner --no-privileges --file "$FILE"
-pg_restore --list "$FILE" >/dev/null
+# Use the PostgreSQL 16 client tools explicitly: the VPS also has older
+# PostgreSQL packages installed and bare `pg_dump` may resolve to v14, which
+# refuses to dump a v16 server.
+PG_BIN_DIR="${FC_PG_BIN_DIR:-/usr/lib/postgresql/16/bin}"
+if [ -x "${PG_BIN_DIR}/pg_dump" ]; then PG_DUMP="${PG_BIN_DIR}/pg_dump"; else PG_DUMP=pg_dump; fi
+if [ -x "${PG_BIN_DIR}/pg_restore" ]; then PG_RESTORE="${PG_BIN_DIR}/pg_restore"; else PG_RESTORE=pg_restore; fi
+
+"$PG_DUMP" --dbname "$FC_DATABASE_URL" --format=custom --no-owner --no-privileges --file "$FILE"
+"$PG_RESTORE" --list "$FILE" >/dev/null
 
 # Fail loudly if the dump is implausibly small (an empty database is ~20 KB).
 SIZE=$(stat -c%s "$FILE")

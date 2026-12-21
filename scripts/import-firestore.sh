@@ -227,9 +227,22 @@ if [[ -n "$SSH_KEY" ]]; then
 fi
 TARGET="${VPS_USER}@${VPS_HOST}"
 
+# Reuse one SSH connection for mkdir, rsync, script upload and the remote run,
+# so password auth is asked once instead of four times.
+CONTROL_DIR="$(mktemp -d /tmp/fc-import-ssh.XXXXXX)"
+CONTROL_PATH="${CONTROL_DIR}/control"
+SSH_OPTS+=(-o ControlMaster=auto -o "ControlPath=${CONTROL_PATH}" -o ControlPersist=10m)
+cleanup_ssh() {
+  if [[ -S "$CONTROL_PATH" ]]; then
+    ssh "${SSH_OPTS[@]}" -O exit "$TARGET" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$CONTROL_DIR"
+}
+trap cleanup_ssh EXIT
+
 log "Staging snapshot at ${TARGET}:/tmp/fc-prod-snapshot"
 ssh "${SSH_OPTS[@]}" "$TARGET" 'rm -rf /tmp/fc-prod-snapshot && mkdir -p /tmp/fc-prod-snapshot'
-RSYNC_RSH="ssh -p ${VPS_PORT}"
+RSYNC_RSH="ssh -p ${VPS_PORT} -o ControlMaster=auto -o ControlPath=${CONTROL_PATH} -o ControlPersist=10m"
 if [[ -n "$SSH_KEY" ]]; then
   RSYNC_RSH+=" -i $(printf '%q' "$SSH_KEY")"
 fi
@@ -254,11 +267,20 @@ tenant="${FC_TENANT_SLUG:-fenixsoft}"
 
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 backup="/var/lib/fastcatalog/backups/pre-import-${stamp}.dump"
-if command -v pg_dump >/dev/null 2>&1; then
+backup_tmp="${backup}.tmp"
+trap 'rm -f "$backup_tmp"' EXIT
+PG_DUMP_BIN=/usr/lib/postgresql/16/bin/pg_dump
+if [[ ! -x "$PG_DUMP_BIN" ]]; then
+  PG_DUMP_BIN="$(command -v pg_dump || true)"
+fi
+if [[ -n "$PG_DUMP_BIN" && -x "$PG_DUMP_BIN" ]]; then
   echo "==> Backing up current database to ${backup}"
-  pg_dump --dbname "$FC_DATABASE_URL" --format=custom --no-owner --no-privileges --file "$backup"
+  "$PG_DUMP_BIN" --dbname "$FC_DATABASE_URL" --format=custom --no-owner --no-privileges --file "$backup_tmp"
+  mv "$backup_tmp" "$backup"
   chown fastcatalog:fastcatalog "$backup"
   chmod 600 "$backup"
+else
+  echo "==> pg_dump not found; skipping pre-import backup" >&2
 fi
 
 migrate() {
