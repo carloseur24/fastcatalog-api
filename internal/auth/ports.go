@@ -85,6 +85,7 @@ type APITokenRepository interface {
 	ListAPITokens(ctx context.Context, tenantID uuid.UUID) ([]APITokenRecord, error)
 	FindAPIToken(ctx context.Context, tokenHash []byte) (APITokenRecord, bool, error)
 	RotateAPIToken(ctx context.Context, tenantID uuid.UUID, name string, tokenHash []byte, scopes []string, expiresAt *time.Time) (bool, error)
+	UpdateAPITokenScopes(ctx context.Context, tenantID uuid.UUID, name string, scopes []string) (bool, error)
 	RevokeAPIToken(ctx context.Context, tenantID uuid.UUID, name string) (bool, error)
 }
 
