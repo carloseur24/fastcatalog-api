@@ -251,6 +251,8 @@ try {
     ['FC_API_URL', 'http://127.0.0.1:8080'],
     ['FC_REPO_ROOT', '/opt/fastcatalog'],
     ['IMAGE_OPTIMIZATION_MANIFEST', '/var/lib/fastcatalog/image-optimization.csv'],
+    ['PATH', '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'],
+    ['HOME', '/var/lib/fastcatalog'],
   ].filter(([, value]) => String(value || '').trim());
 
   const content = lines
@@ -352,7 +354,12 @@ if [[ "$node_major" -lt 22 ]]; then
   done
   hash -r
 fi
-echo "==> node $(node --version), npm $(npm --version)"
+echo "==> node $(node --version) at $(command -v node)"
+if [[ ! -e /usr/local/bin/node ]]; then
+  ln -sf "$(command -v node)" /usr/local/bin/node
+fi
+runuser -u "$APP_USER" -- /usr/local/bin/node --version >/dev/null \
+  || { echo "node is not runnable as ${APP_USER}" >&2; exit 1; }
 
 # 2. Worker scripts + shared libs
 if [[ ! -d "$APP_ROOT" ]]; then
@@ -416,6 +423,7 @@ chmod 0600 "$ENV_FILE"
 
 # 5. Writable state for the manifest CSV
 install -d -m 0750 -o "$APP_USER" -g "$APP_USER" /var/lib/fastcatalog
+install -d -m 0750 -o "$APP_USER" -g "$APP_USER" /var/lib/fastcatalog/.cache
 if [[ ! -f /var/lib/fastcatalog/image-optimization.csv ]]; then
   install -m 0640 -o "$APP_USER" -g "$APP_USER" /dev/null /var/lib/fastcatalog/image-optimization.csv
 fi
@@ -530,7 +538,7 @@ process.stdout.write(data.id);
   fi
 
   log "Waiting for ${job_type} job ${job_id}"
-  local last_status="" status="" error=""
+  local last_signature="" status="" error=""
   local attempts=$(( WAIT_SECONDS / 2 ))
   local i
   for (( i = 0; i < attempts; i += 1 )); do
@@ -540,9 +548,13 @@ const fs = require("node:fs");
 const job = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
 process.stdout.write(`${job.status ?? ""} ${(job.last_error ?? "").replace(/\s+/g, " ").slice(0, 200)}\n`);
 ' "$TMP_DIR/job.json") || true
-    if [[ "$status" != "$last_status" ]]; then
-      log "${job_type} status: ${status}"
-      last_status="$status"
+    if [[ "${status}|${error}" != "$last_signature" ]]; then
+      if [[ -n "$error" ]]; then
+        log "${job_type} ${status}: ${error}"
+      else
+        log "${job_type} status: ${status}"
+      fi
+      last_signature="${status}|${error}"
     fi
     if [[ "$status" == "done" || "$status" == "dead" ]]; then break; fi
     sleep 2
