@@ -251,6 +251,7 @@ try {
     ['FC_API_URL', 'http://127.0.0.1:8080'],
     ['FC_REPO_ROOT', '/opt/fastcatalog'],
     ['IMAGE_OPTIMIZATION_MANIFEST', '/var/lib/fastcatalog/image-optimization.csv'],
+    ['FC_NODE_BIN', '/usr/local/bin/node'],
     ['PATH', '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'],
     ['HOME', '/var/lib/fastcatalog'],
   ].filter(([, value]) => String(value || '').trim());
@@ -327,10 +328,10 @@ trap 'rm -f "$BUNDLE" "$ENV_IN"' EXIT
 
 changed=0
 
-# 1. Node 24 runtime
-node_major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
-if [[ "$node_major" -lt 22 ]]; then
-  echo "==> installing Node 24 runtime"
+# 1. Node 24 runtime under /usr/local. fastcatalogd runs with ProtectHome=true,
+# so a symlink to an nvm node in /home or /root is invisible to the service.
+install_node_24() {
+  echo "==> installing Node 24 runtime into /usr/local/lib/nodejs"
   arch="$(uname -m)"
   case "$arch" in
     x86_64|amd64) node_arch=x64 ;;
@@ -353,11 +354,23 @@ if [[ "$node_major" -lt 22 ]]; then
     if [[ -e "$nodedir/bin/$bin" ]]; then ln -sf "$nodedir/bin/$bin" "/usr/local/bin/$bin"; fi
   done
   hash -r
+}
+
+node_ok=0
+if [[ -x /usr/local/bin/node ]]; then
+  node_real="$(readlink -f /usr/local/bin/node 2>/dev/null || true)"
+  node_major="$("$node_real" -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+  if [[ "$node_real" == /usr/local/* && "$node_major" -ge 22 ]]; then
+    node_ok=1
+  fi
+fi
+if [[ "$node_ok" -eq 0 ]]; then
+  install_node_24
 fi
 echo "==> node $(node --version) at $(command -v node)"
-if [[ ! -e /usr/local/bin/node ]]; then
-  ln -sf "$(command -v node)" /usr/local/bin/node
-fi
+node_real="$(readlink -f /usr/local/bin/node 2>/dev/null || true)"
+[[ "$node_real" == /usr/local/* ]] \
+  || { echo "/usr/local/bin/node resolves outside /usr/local: ${node_real:-missing}" >&2; exit 1; }
 runuser -u "$APP_USER" -- /usr/local/bin/node --version >/dev/null \
   || { echo "node is not runnable as ${APP_USER}" >&2; exit 1; }
 
