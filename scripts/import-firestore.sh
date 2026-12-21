@@ -17,14 +17,16 @@
 #
 # Credentials for the snapshot come from the process environment
 # (FIRESTORE_PROJECT_ID, FIRESTORE_CLIENT_EMAIL, FIRESTORE_PRIVATE_KEY) or
-# from tools/.env (override with FIRESTORE_ENV_FILE). Files are never copied
-# to the VPS and secrets are never printed.
+# from an env file: --env-file, FIRESTORE_ENV_FILE, tools/.env, ./.env, or the
+# sibling storefront ../fastcatalog/.env (first match with all three vars).
+# Files are never copied to the VPS and secrets are never printed.
 #
 # Options:
 #   --local-only          Generate + validate the snapshot locally; do not deploy
 #   --skip-snapshot       Reuse an existing snapshot directory (no Firestore reads)
 #   --resume              Resume an interrupted snapshot (requires existing dir)
 #   --snapshot-dir <dir>  Snapshot directory (default: /tmp/opencode/fc-prod-snapshot)
+#   --env-file <path>     Env file holding FIRESTORE_* (see search order above)
 #   --host <host>         VPS host (default: $VPS_HOST)
 #   --port <port>         SSH port (default: $VPS_PORT or 22)
 #   --user <user>         SSH user (default: $VPS_USER)
@@ -45,6 +47,7 @@ VPS_HOST="${VPS_HOST:-}"
 VPS_PORT="${VPS_PORT:-22}"
 VPS_USER="${VPS_USER:-}"
 SSH_KEY="${SSH_KEY:-}"
+ENV_FILE_FLAG=""
 
 log() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -59,6 +62,7 @@ while [[ $# -gt 0 ]]; do
     --skip-snapshot)  SKIP_SNAPSHOT=1; shift ;;
     --resume)         RESUME=1; shift ;;
     --snapshot-dir)   OUT="${2:-}"; shift 2 ;;
+    --env-file)       ENV_FILE_FLAG="${2:-}"; shift 2 ;;
     --host)           VPS_HOST="${2:-}"; shift 2 ;;
     --port)           VPS_PORT="${2:-}"; shift 2 ;;
     --user)           VPS_USER="${2:-}"; shift 2 ;;
@@ -77,13 +81,46 @@ if [[ "$SKIP_SNAPSHOT" -eq 1 ]]; then
 else
   [[ -f "${TOOLS_DIR}/firestore-snapshot.ts" ]] || die "missing ${TOOLS_DIR}/firestore-snapshot.ts"
 
-  ENV_FILE="${FIRESTORE_ENV_FILE:-${TOOLS_DIR}/.env}"
+  FIREBASE_VARS=(FIRESTORE_PROJECT_ID FIRESTORE_CLIENT_EMAIL FIRESTORE_PRIVATE_KEY)
+  file_has_firebase_vars() {
+    local f="$1" var
+    [[ -f "$f" ]] || return 1
+    for var in "${FIREBASE_VARS[@]}"; do
+      grep -qE "^${var}=" "$f" || return 1
+    done
+    return 0
+  }
+
+  ENV_FILE=""
   HAVE_ENV_FILE=0
-  if [[ -f "$ENV_FILE" ]]; then
+  env_complete=1
+  for var in "${FIREBASE_VARS[@]}"; do
+    [[ -n "${!var:-}" ]] || env_complete=0
+  done
+
+  if [[ -n "$ENV_FILE_FLAG" ]]; then
+    [[ -f "$ENV_FILE_FLAG" ]] || die "--env-file not found: ${ENV_FILE_FLAG}"
+    ENV_FILE="$ENV_FILE_FLAG"
     HAVE_ENV_FILE=1
+  elif [[ -n "${FIRESTORE_ENV_FILE:-}" ]]; then
+    [[ -f "$FIRESTORE_ENV_FILE" ]] || die "FIRESTORE_ENV_FILE not found: ${FIRESTORE_ENV_FILE}"
+    ENV_FILE="$FIRESTORE_ENV_FILE"
+    HAVE_ENV_FILE=1
+  elif [[ "$env_complete" -eq 0 ]]; then
+    for candidate in \
+      "${TOOLS_DIR}/.env" \
+      "${REPO_DIR}/.env" \
+      "${REPO_DIR}/../fastcatalog/.env" \
+      "${REPO_DIR}/../fast-catalog/.env"; do
+      if file_has_firebase_vars "$candidate"; then
+        ENV_FILE="$candidate"
+        HAVE_ENV_FILE=1
+        break
+      fi
+    done
   fi
 
-  for var in FIRESTORE_PROJECT_ID FIRESTORE_CLIENT_EMAIL FIRESTORE_PRIVATE_KEY; do
+  for var in "${FIREBASE_VARS[@]}"; do
     if [[ -z "${!var:-}" ]]; then
       if [[ "$HAVE_ENV_FILE" -eq 1 ]] && grep -qE "^${var}=" "$ENV_FILE"; then
         continue
@@ -91,9 +128,12 @@ else
       if [[ "$HAVE_ENV_FILE" -eq 1 ]]; then
         die "missing ${var}: not in the environment and not in ${ENV_FILE}"
       fi
-      die "missing ${var}: export it or create ${ENV_FILE} (see tools/.env.example)"
+      die "missing ${var}: export it, pass --env-file, or put FIRESTORE_* in ${TOOLS_DIR}/.env or ../fastcatalog/.env"
     fi
   done
+  if [[ "$HAVE_ENV_FILE" -eq 1 ]]; then
+    log "Using Firestore credentials from ${ENV_FILE}"
+  fi
 
   command -v pnpm >/dev/null 2>&1 || die "pnpm is required to run the snapshot tool"
   if [[ ! -d "${TOOLS_DIR}/node_modules" ]]; then
