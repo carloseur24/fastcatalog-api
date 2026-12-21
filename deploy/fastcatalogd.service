@@ -1,0 +1,35 @@
+[Unit]
+Description=Fast Catalog API (fastcatalogd)
+Documentation=file:/opt/fastcatalog/docs/architecture.md
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fastcatalog
+Group=fastcatalog
+WorkingDirectory=/opt/fastcatalog
+EnvironmentFile=/etc/fastcatalog/env
+ExecStart=/opt/fastcatalog/bin/fastcatalogd
+Restart=always
+RestartSec=3
+TimeoutStopSec=20
+KillSignal=SIGTERM
+
+# Hardening: the API only needs its binary, its env file and a temp dir.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/fastcatalog
+RestrictSUIDSGID=true
+LockPersonality=true
+
+# The worker runs Node scripts; allow the repo read-only and a temp dir.
+ReadOnlyPaths=/opt/fastcatalog
+
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
