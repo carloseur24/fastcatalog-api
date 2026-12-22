@@ -36,7 +36,7 @@ Companion plan: `docs/plan.md`.
 | 5   | Astro SSR runs on the same VPS behind nginx                          | API calls over loopback, no cross-network hop                                                  |
 | 6   | Folios are leased in ranges per registered device                    | Offline billing cannot collide; unused folios returned on sync                                 |
 | 7   | Money is integer minor units + rate snapshot per invoice             | No float drift; a reprinted bill keeps its rate                                                |
-| 8   | Go orchestrates; existing Node scripts stay                          | Queue rows invoke Node workers with a JSON contract                                            |
+| 8   | Go orchestrates; remaining Node scripts stay                         | `images.optimize` and `google.health` run natively in Go; other queue rows keep the Node adapter |
 | 9   | Offline oversell is accepted and flagged                             | Ledger stays truthful; owner gets an alert                                                     |
 | 10  | Internal API only in phase 1                                         | No API keys, quotas or public contract to defend                                               |
 | 11  | Drive hotlinks stay                                                  | No media work in this phase; URLs unchanged                                                    |
@@ -86,7 +86,7 @@ Companion plan: `docs/plan.md`.
                      database `fastcatalog`, role `fastcatalog_app`
 
         fastcatalogd also runs: scheduler, job workers, cache invalidation
-        Node workers: scripts from the web repository, invoked by the queue
+        Go workers: images.optimize + google.health; remaining Node scripts via adapter
 ```
 
 Astro and Go share the box, so an SSR page pays a loopback round trip (sub-millisecond),
@@ -366,13 +366,13 @@ which removes the 240-read cost per keystroke.
   reconciliation at 23:00; cache purge on demand.
 - The worker pool runs inside `fastcatalogd` (goroutines), so there is no second
   daemon to supervise.
-- **Node adapter**: the Go worker writes the payload to a temp file, runs
-  `node --import tsx scripts/<name>.ts --payload <file>` with a timeout, captures a
-  JSON result on stdout, and records it in `jobs.result`. Exit codes and stderr are
-  kept for the admin UI.
-- Ported to Go in this phase: the Sheet importer (because it writes Postgres), stock
-  reconciliation, cache purge, health probes. Everything touching sharp, Drive or the
-  LLM stays Node.
+- **Node adapter**: for legacy scripts, the Go worker writes the payload to a temp
+  file, runs `node --import tsx scripts/<name>.ts --payload <file>` with a timeout,
+  captures a JSON result on stdout, and records it in `jobs.result`. Exit codes and
+  stderr are kept for the admin UI.
+- Ported to Go: the Sheet importer, stock reconciliation, cache purge, health probes,
+  `google.health`, and `images.optimize` (pure-Go image processing and Google REST,
+  no Node/native sharp runtime). `listing.generate` still uses the Node adapter.
 - Concurrency limits per tenant and per job type, so one image batch cannot starve
   invoice sync.
 
@@ -462,7 +462,7 @@ folio allocation rows plus the initial per-device ranges.
 | Offline device exhausts its folio range     | Lease 100, top up at 20, hard block with a clear message                |
 | Shared Postgres with Laravel apps           | Dedicated DB/role, connection budget, statement timeouts, no extensions |
 | Single VPS is a SPOF                        | Nightly dumps off-box + weekly restore drill; acceptable for a store    |
-| Node workers killed mid-run                 | Leases + retries + idempotent scripts; `--apply` only after a dry run   |
+| Workers killed mid-run                      | Leases + retries + idempotent jobs; `--apply` only after a dry run      |
 | Auth migration locks the owner out          | Bootstrap CLI + break-glass token + session TTL, tested in rehearsal    |
 | Astro SSR on Node increases memory pressure | Measure in staging; `max-old-space-size` + restart policy               |
 
