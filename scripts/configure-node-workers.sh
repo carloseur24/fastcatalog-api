@@ -307,14 +307,20 @@ if [[ "$LOCAL_TEST" -eq 1 ]]; then
   "type": "module",
   "dependencies": {
     "googleapis": "^172.0.0",
-    "sharp": "^0.35.4",
+    "sharp": "0.35.4",
+    "@img/sharp-wasm32": "0.35.4",
     "tsx": "^4.22.3"
   }
 }
 PKG
   (cd "$LOCAL_DIR" && env -u npm_config_omit -u NPM_CONFIG_OMIT \
     npm install --omit=dev --include=optional --no-audit --no-fund --loglevel=error)
+  test -f "$LOCAL_DIR/node_modules/@img/sharp-wasm32/index.cjs"
   (cd "$LOCAL_DIR" && ./node_modules/.bin/tsx --version >/dev/null)
+  (cd "$LOCAL_DIR" && node --input-type=module -e "import sharp from 'sharp'; await sharp({ create: { width: 1, height: 1, channels: 3, background: { r: 255, g: 255, b: 255 } } }).png().toBuffer();")
+  # Prove the wasm32 fallback used by older CPUs (no x86-64-v2) works on its own.
+  rm -rf "$LOCAL_DIR/node_modules/@img/sharp-linux-x64" \
+    "$LOCAL_DIR/node_modules/@img/sharp-libvips-linux-x64"
   (cd "$LOCAL_DIR" && node --input-type=module -e "import sharp from 'sharp'; await sharp({ create: { width: 1, height: 1, channels: 3, background: { r: 255, g: 255, b: 255 } } }).png().toBuffer();")
   (cd "$LOCAL_DIR" && node --import tsx --input-type=module -e "await import('./scripts/classes/GoogleApi.ts'); await import('sharp');")
   log "Local worker preflight passed; nothing deployed and no API jobs enqueued"
@@ -426,7 +432,8 @@ cat > "$APP_ROOT/package.json" <<'PKG'
   "description": "Node runtime for Fast Catalog API worker jobs (images.optimize, google.health)",
   "dependencies": {
     "googleapis": "^172.0.0",
-    "sharp": "^0.35.4",
+    "sharp": "0.35.4",
+    "@img/sharp-wasm32": "0.35.4",
     "tsx": "^4.22.3"
   }
 }
@@ -444,7 +451,8 @@ worker_env() {
     "$@"
 }
 install_worker_deps() {
-  echo "==> installing worker npm dependencies (googleapis, sharp, tsx)"
+  echo "==> installing worker npm dependencies (googleapis, sharp, sharp-wasm32, tsx)"
+  rm -rf "$APP_ROOT/node_modules" "$APP_ROOT/package-lock.json"
   (cd "$APP_ROOT" && env -u npm_config_omit -u NPM_CONFIG_OMIT \
     npm install --omit=dev --include=optional --no-audit --no-fund --loglevel=error)
 }
@@ -454,21 +462,18 @@ sharp_ok() {
 worker_imports_ok() {
   (cd "$APP_ROOT" && worker_env node --import tsx --input-type=module -e "await import('./scripts/classes/GoogleApi.ts'); await import('sharp');" >/dev/null 2>&1)
 }
-if [[ ! -d "$APP_ROOT/node_modules/tsx" || ! -d "$APP_ROOT/node_modules/googleapis" || ! -d "$APP_ROOT/node_modules/sharp" || "$(cat "$marker" 2>/dev/null || true)" != "$deps_marker_value" ]]; then
-  install_worker_deps
-elif ! sharp_ok; then
-  echo "==> sharp native runtime failed to load; reinstalling worker dependencies"
+deps_ok() {
+  [[ -d "$APP_ROOT/node_modules/tsx" && -d "$APP_ROOT/node_modules/googleapis" && \
+     -d "$APP_ROOT/node_modules/sharp" && -f "$APP_ROOT/node_modules/@img/sharp-wasm32/index.cjs" && \
+     "$(cat "$marker" 2>/dev/null || true)" == "$deps_marker_value" ]] && sharp_ok
+}
+if ! deps_ok; then
   install_worker_deps
 fi
 if ! sharp_ok; then
-  echo "==> sharp still fails; retrying a clean install with optional platform packages"
-  rm -rf "$APP_ROOT/node_modules" "$APP_ROOT/package-lock.json"
-  install_worker_deps
-  if ! sharp_ok; then
-    (cd "$APP_ROOT" && node --input-type=module -e "import sharp from 'sharp'; await sharp({ create: { width: 1, height: 1, channels: 3, background: { r: 255, g: 255, b: 255 } } }).png().toBuffer();") >&2 || true
-    echo "sharp native runtime cannot load on this host" >&2
-    exit 1
-  fi
+  (cd "$APP_ROOT" && worker_env node --input-type=module -e "import sharp from 'sharp'; await sharp({ create: { width: 1, height: 1, channels: 3, background: { r: 255, g: 255, b: 255 } } }).png().toBuffer();") >&2 || true
+  echo "sharp runtime cannot load on this host (native linux-x64-v2 or wasm32 fallback)" >&2
+  exit 1
 fi
 if ! worker_imports_ok; then
   (cd "$APP_ROOT" && worker_env node --import tsx --input-type=module -e "await import('./scripts/classes/GoogleApi.ts'); await import('sharp');") >&2 || true
@@ -479,7 +484,7 @@ if [[ "$(cat "$marker" 2>/dev/null || true)" != "$deps_marker_value" ]]; then
   printf '%s\n' "$deps_marker_value" > "$marker"
   chmod 0644 "$marker"
 else
-  echo "==> worker npm dependencies already installed; sharp and worker imports verified as ${APP_USER}"
+  echo "==> worker npm dependencies already installed; sharp (native or wasm32) and worker imports verified as ${APP_USER}"
 fi
 
 # 4. Merge worker env keys into /etc/fastcatalog/env (idempotent)

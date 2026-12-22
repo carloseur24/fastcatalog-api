@@ -175,9 +175,10 @@ checkout + env in one pass:
   `fastcatalogd.service`'s `ProtectHome=true` hides from the worker
 - bundles `scripts/optimize-images.ts`, `scripts/google-health.ts` and their
   libs into `/opt/fastcatalog/scripts` + `/opt/fastcatalog/src/lib`
-- installs a minimal npm project in `/opt/fastcatalog` (`googleapis`, `sharp`, `tsx`)
-  with optional platform packages and verifies `sharp` can render a 1×1 PNG
-  (reinstalling cleanly if the native runtime failed to load)
+- installs a minimal npm project in `/opt/fastcatalog` (`googleapis`, `sharp`,
+  `tsx`) with pinned `@img/sharp-wasm32` as the non-v2 CPU fallback, and verifies
+  `sharp` can render a 1×1 PNG as the `fastcatalog` user before restarting or
+  triggering anything
 - writes the Google OAuth / service-account / Drive folder / Sheet env plus
   `FC_API_URL=http://127.0.0.1:8080`, `FC_REPO_ROOT=/opt/fastcatalog`,
   `IMAGE_OPTIMIZATION_MANIFEST=/var/lib/fastcatalog/image-optimization.csv`
