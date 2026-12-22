@@ -176,20 +176,31 @@ checkout + env in one pass:
 - bundles `scripts/optimize-images.ts`, `scripts/google-health.ts` and their
   libs into `/opt/fastcatalog/scripts` + `/opt/fastcatalog/src/lib`
 - installs a minimal npm project in `/opt/fastcatalog` (`googleapis`, `sharp`, `tsx`)
+  with optional platform packages and verifies `sharp` can render a 1×1 PNG
+  (reinstalling cleanly if the native runtime failed to load)
 - writes the Google OAuth / service-account / Drive folder / Sheet env plus
   `FC_API_URL=http://127.0.0.1:8080`, `FC_REPO_ROOT=/opt/fastcatalog`,
   `IMAGE_OPTIMIZATION_MANIFEST=/var/lib/fastcatalog/image-optimization.csv`
   into `/etc/fastcatalog/env` (0600 root)
-- restarts `fastcatalogd`, checks health, then triggers `google.health` and
-  `images.optimize` as owner, printing both job results
+- restarts `fastcatalogd`, checks health, then verifies `sharp` and the worker
+  imports as the `fastcatalog` service user
+- never enqueues real jobs by default; pass `--trigger` to enqueue
+  `google.health` and `images.optimize` as owner (remember `images.optimize`
+  runs in apply mode and writes Drive)
 
 ```sh
 # uses ../fastcatalog/.env by default; override with --web-repo / --env-file
 VPS_HOST=104.207.82.39 VPS_PORT=2222 VPS_USER=user \
-  FC_OWNER_EMAIL=owner@example.com ./scripts/configure-node-workers.sh
+  ./scripts/configure-node-workers.sh
 
 # validate the local env + bundled sources only
 ./scripts/configure-node-workers.sh --validate-only
+
+# exercise the exact worker npm install + sharp render locally (no VPS, no jobs)
+./scripts/configure-node-workers.sh --local-test
+
+# opt-in production smoke jobs (images.optimize writes Drive)
+FC_OWNER_EMAIL=owner@example.com ./scripts/configure-node-workers.sh --trigger
 ```
 
 `optimize-images.ts` runs in apply mode when invoked with `--payload`, prints
