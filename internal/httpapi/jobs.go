@@ -101,15 +101,22 @@ func (s *server) enqueueJob(w http.ResponseWriter, r *http.Request) {
 }
 
 // allowedPayloadKeys lists the payload fields understood by each job type run
-// by this service. nil means the type is executed by an external Node script
-// whose schema owns its payload shape (validated there).
+// by this service. nil means the type is still executed by an external Node
+// script whose schema owns its payload shape (validated there).
 var allowedPayloadKeys = map[string]map[string]bool{
-	"sheet.import":     {},
-	"stock.reconcile":  {},
-	"folios.reclaim":   {},
-	"cache.purge":      {"tags": true},
-	"images.optimize":  nil,
-	"google.health":    nil,
+	"sheet.import":    {},
+	"stock.reconcile": {},
+	"folios.reclaim":  {},
+	"cache.purge":     {"tags": true},
+	"images.optimize": {
+		"apply":         true,
+		"refresh":       true,
+		"prune_orphans": true,
+		"pruneOrphans":  true,
+		"limit":         true,
+		"manifest":      true,
+	},
+	"google.health":    {},
 	"listing.generate": nil,
 }
 
