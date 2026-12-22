@@ -400,14 +400,36 @@ cat > "$APP_ROOT/package.json" <<'PKG'
 }
 PKG
 deps_hash="$(sha256sum "$APP_ROOT/package.json" | cut -d' ' -f1)"
+deps_marker_value="${deps_hash}:$(uname -m)"
 marker="$APP_ROOT/.worker-deps.sha256"
-if [[ ! -d "$APP_ROOT/node_modules/tsx" || ! -d "$APP_ROOT/node_modules/googleapis" || ! -d "$APP_ROOT/node_modules/sharp" || "$(cat "$marker" 2>/dev/null || true)" != "$deps_hash" ]]; then
+install_worker_deps() {
   echo "==> installing worker npm dependencies (googleapis, sharp, tsx)"
-  (cd "$APP_ROOT" && npm install --omit=dev --no-audit --no-fund --loglevel=error)
-  printf '%s\n' "$deps_hash" > "$marker"
+  (cd "$APP_ROOT" && npm install --omit=dev --include=optional --no-audit --no-fund --loglevel=error)
+}
+sharp_ok() {
+  (cd "$APP_ROOT" && node --input-type=module -e "import sharp from 'sharp'; await sharp({ create: { width: 1, height: 1, channels: 3, background: { r: 255, g: 255, b: 255 } } }).png().toBuffer();" >/dev/null 2>&1)
+}
+if [[ ! -d "$APP_ROOT/node_modules/tsx" || ! -d "$APP_ROOT/node_modules/googleapis" || ! -d "$APP_ROOT/node_modules/sharp" || "$(cat "$marker" 2>/dev/null || true)" != "$deps_marker_value" ]]; then
+  install_worker_deps
+elif ! sharp_ok; then
+  echo "==> sharp native runtime failed to load; reinstalling worker dependencies"
+  install_worker_deps
+fi
+if ! sharp_ok; then
+  echo "==> sharp still fails; retrying a clean install with optional platform packages"
+  rm -rf "$APP_ROOT/node_modules" "$APP_ROOT/package-lock.json"
+  install_worker_deps
+  if ! sharp_ok; then
+    (cd "$APP_ROOT" && node --input-type=module -e "import sharp from 'sharp'; await sharp({ create: { width: 1, height: 1, channels: 3, background: { r: 255, g: 255, b: 255 } } }).png().toBuffer();") >&2 || true
+    echo "sharp native runtime cannot load on this host" >&2
+    exit 1
+  fi
+fi
+if [[ "$(cat "$marker" 2>/dev/null || true)" != "$deps_marker_value" ]]; then
+  printf '%s\n' "$deps_marker_value" > "$marker"
   chmod 0644 "$marker"
 else
-  echo "==> worker npm dependencies already installed"
+  echo "==> worker npm dependencies already installed and sharp loads"
 fi
 
 # 4. Merge worker env keys into /etc/fastcatalog/env (idempotent)
