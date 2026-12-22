@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -116,5 +118,25 @@ func TestNodeHandlerReportsExecutionFailure(t *testing.T) {
 	handler := NodeHandler("/definitely/not/a/script.ts", time.Second)
 	if _, err := handler(context.Background(), Job{Payload: json.RawMessage(`{}`)}); err == nil {
 		t.Fatal("NodeHandler succeeded with a missing script")
+	}
+}
+
+func TestNodeBinaryHonorsConfiguredPath(t *testing.T) {
+	t.Setenv("FC_NODE_BIN", " /usr/local/bin/node ")
+	if got := nodeBinary(); got != "/usr/local/bin/node" {
+		t.Fatalf("nodeBinary() = %q, want /usr/local/bin/node", got)
+	}
+}
+
+func TestNodeBinaryResolvesExecutableOnPath(t *testing.T) {
+	dir := t.TempDir()
+	nodePath := filepath.Join(dir, "node")
+	if err := os.WriteFile(nodePath, []byte("#!/bin/sh\n"), 0o755); err != nil { //nolint:gosec // test stub must be executable so LookPath finds it.
+		t.Fatal(err)
+	}
+	t.Setenv("FC_NODE_BIN", "")
+	t.Setenv("PATH", dir)
+	if got := nodeBinary(); got != nodePath {
+		t.Fatalf("nodeBinary() = %q, want %q", got, nodePath)
 	}
 }

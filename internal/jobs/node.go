@@ -7,8 +7,28 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"time"
 )
+
+// nodeBinary picks the Node executable for worker scripts. Production sets
+// FC_NODE_BIN=/usr/local/bin/node; the absolute fallbacks keep jobs working
+// when fastcatalogd's systemd PATH does not include the Node install dir.
+func nodeBinary() string {
+	if configured := strings.TrimSpace(os.Getenv("FC_NODE_BIN")); configured != "" {
+		return configured
+	}
+	if path, err := exec.LookPath("node"); err == nil {
+		return path
+	}
+	for _, candidate := range []string{"/usr/local/bin/node", "/usr/bin/node", "/bin/node"} {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return "node"
+}
 
 // NodeHandler adapts an existing scripts/*.ts worker to the queue.
 //
@@ -34,7 +54,7 @@ func NodeHandler(script string, timeout time.Duration) Handler {
 		runCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 
-		cmd := exec.CommandContext(runCtx, "node", "--import", "tsx", script, "--payload", file.Name()) //nolint:gosec // script path comes from operator configuration, not request input.
+		cmd := exec.CommandContext(runCtx, filepath.Clean(nodeBinary()), "--import", "tsx", script, "--payload", file.Name()) //nolint:gosec // script path comes from operator configuration, not request input.
 		cmd.Dir = os.Getenv("FC_REPO_ROOT")
 
 		var stdout, stderr bytes.Buffer

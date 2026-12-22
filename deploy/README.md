@@ -169,7 +169,10 @@ cwd `/opt/fastcatalog`.
 `scripts/configure-node-workers.sh` prepares the VPS from the local storefront
 checkout + env in one pass:
 
-- installs Node 24 (official tarball, checksum-verified) if missing
+- installs Node 24 under `/usr/local/lib/nodejs` (official tarball,
+  checksum-verified) unless `/usr/local/bin/node` already resolves inside
+  `/usr/local` — never to an nvm path in `/home` or `/root`, which
+  `fastcatalogd.service`'s `ProtectHome=true` hides from the worker
 - bundles `scripts/optimize-images.ts`, `scripts/google-health.ts` and their
   libs into `/opt/fastcatalog/scripts` + `/opt/fastcatalog/src/lib`
 - installs a minimal npm project in `/opt/fastcatalog` (`googleapis`, `sharp`, `tsx`)
