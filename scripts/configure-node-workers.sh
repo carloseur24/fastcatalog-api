@@ -6,11 +6,12 @@
 # API `--payload` / JSON-output contract), installs Node 24 + minimal npm
 # dependencies under /opt/fastcatalog, copies the Google/Drive/Sheet env from the
 # local storefront .env into /etc/fastcatalog/env, restarts fastcatalogd and
-# triggers a google.health + images.optimize job through the API.
+# verifies the worker runtime as the `fastcatalog` user. Triggering real API jobs
+# is opt-in (`--trigger`): images.optimize runs in apply mode and writes Drive.
 #
 # Usage:
 #   VPS_HOST=104.207.82.39 VPS_PORT=2222 VPS_USER=user \
-#     FC_OWNER_EMAIL=owner@example.com ./scripts/configure-node-workers.sh
+#     ./scripts/configure-node-workers.sh
 #
 # Options:
 #   --web-repo <path>      Storefront repo with scripts/ + src/lib (default: ../fastcatalog)
@@ -19,11 +20,13 @@
 #   --api-url <url>        Public API URL (default: https://api-fastcatalog.sonderbox.cloud)
 #   --owner-email <email>  Owner login for triggering jobs (default: $FC_OWNER_EMAIL)
 #   --wait-seconds <n>     Max wait per job (default: 300)
-#   --skip-trigger         Configure the VPS only
+#   --local-test           Install + smoke-test the worker bundle locally; no VPS, no API jobs
+#   --trigger              After deploy, enqueue google.health + images.optimize (writes Drive)
+#   --skip-trigger         Backwards-compatible alias for the default (no jobs)
 #   --validate-only        Validate local env + bundle files; change nothing
 #   -h, --help             Show this help
 #
-# Password: FC_OWNER_PASSWORD env var or an interactive hidden prompt.
+# Password (only with --trigger): FC_OWNER_PASSWORD env var or hidden prompt.
 
 set -Eeuo pipefail
 
@@ -40,8 +43,9 @@ API_URL="${FC_PUBLIC_API_URL:-https://api-fastcatalog.sonderbox.cloud}"
 OWNER_EMAIL="${FC_OWNER_EMAIL:-}"
 OWNER_PASSWORD="${FC_OWNER_PASSWORD:-}"
 WAIT_SECONDS=300
-SKIP_TRIGGER=0
+TRIGGER=0
 VALIDATE_ONLY=0
+LOCAL_TEST=0
 
 TMP_DIR=""
 CONTROL_DIR=""
@@ -78,7 +82,9 @@ while [[ $# -gt 0 ]]; do
     --api-url)       API_URL="${2:-}"; shift 2 ;;
     --owner-email)   OWNER_EMAIL="${2:-}"; shift 2 ;;
     --wait-seconds)  WAIT_SECONDS="${2:-}"; shift 2 ;;
-    --skip-trigger)  SKIP_TRIGGER=1; shift ;;
+    --local-test)    LOCAL_TEST=1; shift ;;
+    --trigger)       TRIGGER=1; shift ;;
+    --skip-trigger)  TRIGGER=0; shift ;;
     --validate-only) VALIDATE_ONLY=1; shift ;;
     -h|--help)       usage; exit 0 ;;
     *)               die "unknown option: $1 (try --help)" ;;
@@ -289,6 +295,32 @@ if [[ "$VALIDATE_ONLY" -eq 1 ]]; then
   exit 0
 fi
 
+if [[ "$LOCAL_TEST" -eq 1 ]]; then
+  log "Running local worker preflight (no VPS changes, no API jobs)"
+  LOCAL_DIR="$TMP_DIR/local-worker"
+  mkdir -p "$LOCAL_DIR"
+  tar -xzf "$TMP_DIR/worker-bundle.tar.gz" -C "$LOCAL_DIR"
+  cat > "$LOCAL_DIR/package.json" <<'PKG'
+{
+  "name": "fastcatalog-worker",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "googleapis": "^172.0.0",
+    "sharp": "^0.35.4",
+    "tsx": "^4.22.3"
+  }
+}
+PKG
+  (cd "$LOCAL_DIR" && env -u npm_config_omit -u NPM_CONFIG_OMIT \
+    npm install --omit=dev --include=optional --no-audit --no-fund --loglevel=error)
+  (cd "$LOCAL_DIR" && ./node_modules/.bin/tsx --version >/dev/null)
+  (cd "$LOCAL_DIR" && node --input-type=module -e "import sharp from 'sharp'; await sharp({ create: { width: 1, height: 1, channels: 3, background: { r: 255, g: 255, b: 255 } } }).png().toBuffer();")
+  (cd "$LOCAL_DIR" && node --import tsx --input-type=module -e "await import('./scripts/classes/GoogleApi.ts'); await import('sharp');")
+  log "Local worker preflight passed; nothing deployed and no API jobs enqueued"
+  exit 0
+fi
+
 # --- deploy to the VPS -----------------------------------------------------
 
 [[ -n "$VPS_HOST" ]] || die "set VPS_HOST/--host (or use --validate-only)"
@@ -402,12 +434,25 @@ PKG
 deps_hash="$(sha256sum "$APP_ROOT/package.json" | cut -d' ' -f1)"
 deps_marker_value="${deps_hash}:$(uname -m)"
 marker="$APP_ROOT/.worker-deps.sha256"
+install -d -m 0750 -o "$APP_USER" -g "$APP_USER" /var/lib/fastcatalog
+install -d -m 0750 -o "$APP_USER" -g "$APP_USER" /var/lib/fastcatalog/.cache
+worker_env() {
+  runuser -u "$APP_USER" -- env \
+    HOME=/var/lib/fastcatalog \
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    FC_NODE_BIN=/usr/local/bin/node \
+    "$@"
+}
 install_worker_deps() {
   echo "==> installing worker npm dependencies (googleapis, sharp, tsx)"
-  (cd "$APP_ROOT" && npm install --omit=dev --include=optional --no-audit --no-fund --loglevel=error)
+  (cd "$APP_ROOT" && env -u npm_config_omit -u NPM_CONFIG_OMIT \
+    npm install --omit=dev --include=optional --no-audit --no-fund --loglevel=error)
 }
 sharp_ok() {
-  (cd "$APP_ROOT" && node --input-type=module -e "import sharp from 'sharp'; await sharp({ create: { width: 1, height: 1, channels: 3, background: { r: 255, g: 255, b: 255 } } }).png().toBuffer();" >/dev/null 2>&1)
+  (cd "$APP_ROOT" && worker_env node --input-type=module -e "import sharp from 'sharp'; await sharp({ create: { width: 1, height: 1, channels: 3, background: { r: 255, g: 255, b: 255 } } }).png().toBuffer();" >/dev/null 2>&1)
+}
+worker_imports_ok() {
+  (cd "$APP_ROOT" && worker_env node --import tsx --input-type=module -e "await import('./scripts/classes/GoogleApi.ts'); await import('sharp');" >/dev/null 2>&1)
 }
 if [[ ! -d "$APP_ROOT/node_modules/tsx" || ! -d "$APP_ROOT/node_modules/googleapis" || ! -d "$APP_ROOT/node_modules/sharp" || "$(cat "$marker" 2>/dev/null || true)" != "$deps_marker_value" ]]; then
   install_worker_deps
@@ -425,11 +470,16 @@ if ! sharp_ok; then
     exit 1
   fi
 fi
+if ! worker_imports_ok; then
+  (cd "$APP_ROOT" && worker_env node --import tsx --input-type=module -e "await import('./scripts/classes/GoogleApi.ts'); await import('sharp');") >&2 || true
+  echo "worker modules cannot be imported as ${APP_USER}" >&2
+  exit 1
+fi
 if [[ "$(cat "$marker" 2>/dev/null || true)" != "$deps_marker_value" ]]; then
   printf '%s\n' "$deps_marker_value" > "$marker"
   chmod 0644 "$marker"
 else
-  echo "==> worker npm dependencies already installed and sharp loads"
+  echo "==> worker npm dependencies already installed; sharp and worker imports verified as ${APP_USER}"
 fi
 
 # 4. Merge worker env keys into /etc/fastcatalog/env (idempotent)
@@ -457,8 +507,6 @@ chown root:root "$ENV_FILE"
 chmod 0600 "$ENV_FILE"
 
 # 5. Writable state for the manifest CSV
-install -d -m 0750 -o "$APP_USER" -g "$APP_USER" /var/lib/fastcatalog
-install -d -m 0750 -o "$APP_USER" -g "$APP_USER" /var/lib/fastcatalog/.cache
 if [[ ! -f /var/lib/fastcatalog/image-optimization.csv ]]; then
   install -m 0640 -o "$APP_USER" -g "$APP_USER" /dev/null /var/lib/fastcatalog/image-optimization.csv
 fi
@@ -495,19 +543,19 @@ if ! ssh -t "${SSH_OPTS[@]}" "$TARGET" \
   die "remote Node worker setup failed"
 fi
 
-if [[ "$SKIP_TRIGGER" -eq 1 ]]; then
-  log "Node workers configured (trigger skipped)"
+if [[ "$TRIGGER" -eq 0 ]]; then
+  log "Node workers configured and verified (no API jobs triggered; pass --trigger to enqueue them)"
   exit 0
 fi
 
 # --- trigger worker jobs through the API -----------------------------------
 
 if [[ -z "$OWNER_EMAIL" ]]; then
-  if [[ ! -t 0 ]]; then die "set FC_OWNER_EMAIL/--owner-email (or pass --skip-trigger)"; fi
+  if [[ ! -t 0 ]]; then die "set FC_OWNER_EMAIL/--owner-email (or omit --trigger)"; fi
   read -rp "Owner email: " OWNER_EMAIL
 fi
 if [[ -z "$OWNER_PASSWORD" ]]; then
-  if [[ ! -t 0 ]]; then die "set FC_OWNER_PASSWORD to trigger jobs non-interactively (or pass --skip-trigger)"; fi
+  if [[ ! -t 0 ]]; then die "set FC_OWNER_PASSWORD to trigger jobs non-interactively (or omit --trigger)"; fi
   read -rsp "Owner password: " OWNER_PASSWORD
   echo
 fi
