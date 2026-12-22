@@ -131,7 +131,7 @@ func TestNodeBinaryHonorsConfiguredPath(t *testing.T) {
 func TestNodeBinaryResolvesExecutableOnPath(t *testing.T) {
 	dir := t.TempDir()
 	nodePath := filepath.Join(dir, "node")
-	if err := os.WriteFile(nodePath, []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := os.WriteFile(nodePath, []byte("#!/bin/sh\n"), 0o755); err != nil { //nolint:gosec // test stub must be executable so LookPath finds it.
 		t.Fatal(err)
 	}
 	t.Setenv("FC_NODE_BIN", "")
