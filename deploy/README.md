@@ -8,7 +8,7 @@ cutover; after that it runs on the same box behind the same nginx.
 /opt/fastcatalog/
   bin/fastcatalogd
   bin/fastcatalog-migrate
-  scripts/            # Node workers (tsx + node_modules)
+  scripts/            # legacy Node adapter scripts (listing.generate only)
   docs/
   web/                # Astro standalone build, only after cutover
 /etc/fastcatalog/
@@ -159,56 +159,30 @@ The owner password for the API login is prompted hidden (or
 GitHub Actions `import-sheets.yml` schedule that wrote Sheet changes to
 Firestore.
 
-### Node workers (`images.optimize`, `google.health`)
+### Go workers (`images.optimize`, `google.health`)
 
 The scheduler also owns `google-health` (daily 07:00) and `optimize-images`
-(weekdays 08:30, 11:30, 14:30, 17:30, 20:30 America/Caracas). They run the
-storefront's Node scripts through `jobs.NodeHandler` as user `fastcatalog` with
-cwd `/opt/fastcatalog`.
+(weekdays 08:30, 11:30, 14:30, 17:30, 20:30 America/Caracas). Both run in
+process inside `fastcatalogd` (`internal/workers`) — no Node runtime, native
+sharp binary, or `node_modules` on the VPS.
 
-`scripts/configure-node-workers.sh` prepares the VPS from the local storefront
-checkout + env in one pass:
+Required keys in `/etc/fastcatalog/env` (0600 root):
 
-- installs Node 24 under `/usr/local/lib/nodejs` (official tarball,
-  checksum-verified) unless `/usr/local/bin/node` already resolves inside
-  `/usr/local` — never to an nvm path in `/home` or `/root`, which
-  `fastcatalogd.service`'s `ProtectHome=true` hides from the worker
-- bundles `scripts/optimize-images.ts`, `scripts/google-health.ts` and their
-  libs into `/opt/fastcatalog/scripts` + `/opt/fastcatalog/src/lib`
-- installs a minimal npm project in `/opt/fastcatalog` (`googleapis`, `sharp`,
-  `tsx`) with pinned `@img/sharp-wasm32` as the non-v2 CPU fallback, and verifies
-  `sharp` can render a 1×1 PNG as the `fastcatalog` user before restarting or
-  triggering anything
-- writes the Google OAuth / service-account / Drive folder / Sheet env plus
-  `FC_API_URL=http://127.0.0.1:8080`, `FC_REPO_ROOT=/opt/fastcatalog`,
-  `IMAGE_OPTIMIZATION_MANIFEST=/var/lib/fastcatalog/image-optimization.csv`
-  into `/etc/fastcatalog/env` (0600 root)
-- restarts `fastcatalogd`, checks health, then verifies `sharp` and the worker
-  imports as the `fastcatalog` service user
-- never enqueues real jobs by default; pass `--trigger` to enqueue
-  `google.health` and `images.optimize` as owner (remember `images.optimize`
-  runs in apply mode and writes Drive)
+- `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`,
+  `GOOGLE_OAUTH_REFRESH_TOKEN` — catalog owner; `images.optimize` in apply mode
+  requires OAuth because a service account has no Drive storage quota.
+- `GOOGLE_SERVICE_ACCOUNT_EMAIL`, `GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY` — used
+  for the read-only Sheet probe and dry-run Drive reads.
+- `GOOGLE_DRIVE_CATALOG_FOLDER_ID`, optional `GOOGLE_DRIVE_BILLS_FOLDER_ID`
+  (defaults to the production bills folder), `SHEET_ID`, `SHEET_RANGE`.
+- `FC_API_URL=http://127.0.0.1:8080`,
+  `IMAGE_OPTIMIZATION_MANIFEST=/var/lib/fastcatalog/image-optimization.csv`.
 
-```sh
-# uses ../fastcatalog/.env by default; override with --web-repo / --env-file
-VPS_HOST=104.207.82.39 VPS_PORT=2222 VPS_USER=user \
-  ./scripts/configure-node-workers.sh
-
-# validate the local env + bundled sources only
-./scripts/configure-node-workers.sh --validate-only
-
-# exercise the exact worker npm install + sharp render locally (no VPS, no jobs)
-./scripts/configure-node-workers.sh --local-test
-
-# opt-in production smoke jobs (images.optimize writes Drive)
-FC_OWNER_EMAIL=owner@example.com ./scripts/configure-node-workers.sh --trigger
-```
-
-`optimize-images.ts` runs in apply mode when invoked with `--payload`, prints
-JSON to stdout, and maps manifest SKUs from the Go API public catalog (no
-Firestore). `google-health.ts` prints JSON in `--payload` mode. The storefront
-workflows `optimize-images.yml` and `google-health.yml` are retired with the
-paired storefront PR.
+`images.optimize` runs in apply mode by default when enqueued as a job
+(`payload {\"apply\":false}` for a dry run); it maps manifest SKUs from the Go
+API public catalog and writes only `_optimized/` renditions. `google.health` is
+read-only (`files.get` + `values.get`). Both use pure-Go image processing and
+Google REST calls, so the old CPU-only VPS does not need x86-64-v2 or Node.
 
 ## CI/CD
 

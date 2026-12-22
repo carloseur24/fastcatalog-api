@@ -31,6 +31,7 @@ import (
 	"github.com/carloseur24/fastcatalog-api/internal/source"
 	"github.com/carloseur24/fastcatalog-api/internal/stock"
 	stockpostgres "github.com/carloseur24/fastcatalog-api/internal/stock/postgres"
+	"github.com/carloseur24/fastcatalog-api/internal/workers"
 )
 
 func main() {
@@ -128,8 +129,9 @@ func run(logger *slog.Logger) error {
 		}
 		return map[string]string{"status": "ok", "tag": tag}, nil
 	})
-	worker.Register("images.optimize", jobs.NodeHandler("scripts/optimize-images.ts", 30*time.Minute))
-	worker.Register("google.health", jobs.NodeHandler("scripts/google-health.ts", 5*time.Minute))
+	goWorkers := workers.New(workers.Options{Logger: logger})
+	worker.Register("images.optimize", goWorkers.ImagesOptimize)
+	worker.Register("google.health", goWorkers.GoogleHealth)
 	worker.Register("listing.generate", jobs.NodeHandler("scripts/listings-batch.ts", 15*time.Minute))
 
 	go worker.Run(ctx)
